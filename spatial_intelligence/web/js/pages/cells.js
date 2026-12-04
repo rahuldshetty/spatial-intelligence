@@ -48,7 +48,9 @@ export function renderCellsTab() {
     return wrap;
   }
 
-  const visibleJobs = (state.jobs || []).filter((job) => !isHiddenJob(job));
+  const visibleJobs = (state.jobs || []).filter(
+    (job) => !isHiddenJob(job) && !String(job.parent_id || "").startsWith("report:")
+  );
   if (!state.cells.length && !visibleJobs.length) {
     wrap.append(
       emptyState(

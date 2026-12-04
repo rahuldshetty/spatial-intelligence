@@ -27,6 +27,7 @@ from .packs.layers import LayersPack
 from .packs.places import PlacesPack
 from .packs.python_ import PythonPack
 from .packs.raster import RasterPack
+from .packs.report import ReportPack
 from .packs.segmentation import SegmentationPack
 from .packs.skills import SkillsPack
 from .packs.superres import SuperResolutionPack
@@ -122,6 +123,30 @@ def default_registry(runtime: ToolRuntime) -> ToolRegistry:
             continue
         registry.add_pack(pack, runtime)
     register_external_tools(registry)
+    return registry
+
+
+#: Tools that only make sense on the notebook's shared browser map.
+REPORT_EXCLUDED = frozenset(
+    {"save_map", "export_html", "get_drawn_features", "analyze_image"}
+)
+
+
+def report_registry(runtime: ToolRuntime) -> ToolRegistry:
+    """Build the report agent's registry: analysis tools plus report authoring."""
+    registry = ToolRegistry()
+    vision = runtime.services.get(VISION_SERVICE)
+    vision_supported = vision is not None and getattr(vision, "supported", False)
+    for pack in PACK_ORDER:
+        if pack is InteractionPack:
+            continue
+        if pack is VisionPack and not vision_supported:
+            continue
+        registry.add_pack(pack, runtime)
+    registry.add_pack(ReportPack, runtime)
+    register_external_tools(registry)
+    for name in REPORT_EXCLUDED:
+        registry.remove(name)
     return registry
 
 

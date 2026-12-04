@@ -275,3 +275,34 @@ export function sendMapCapture(captureId, token, image, view, error = null) {
 export function reportBridge(payload) {
   return request("POST", "/api/geolibre/bridge", payload);
 }
+
+export function createReport(title, options = {}) {
+  return request("POST", "/api/reports", {
+    title,
+    brief: options.brief || "",
+    source_cells: options.source_cells || [],
+    seed_map: Boolean(options.seed_map),
+  });
+}
+
+export function updateReport(reportId, patch) {
+  return request("PUT", "/api/reports/" + encodeURIComponent(reportId), patch);
+}
+
+export function deleteReport(reportId) {
+  return request("DELETE", "/api/reports/" + encodeURIComponent(reportId));
+}
+
+export function duplicateReport(reportId) {
+  return request("POST", "/api/reports/" + encodeURIComponent(reportId) + "/duplicate");
+}
+
+export function openReportWindow(reportId) {
+  const opened = window.open(
+    "/reports/" + encodeURIComponent(reportId),
+    "_blank",
+    "noopener"
+  );
+  if (!opened) throw new Error("Allow pop-ups to open the report");
+  return opened;
+}

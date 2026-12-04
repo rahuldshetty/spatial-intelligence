@@ -165,4 +165,6 @@ def _decode_capture(image: str, view: dict) -> MapCapture:
     )
 
 
-__all__ = ["CAPTURE_SERVICE", "CaptureBroker", "MapCapture"]
+decode_capture = _decode_capture
+
+__all__ = ["CAPTURE_SERVICE", "CaptureBroker", "MapCapture", "decode_capture"]

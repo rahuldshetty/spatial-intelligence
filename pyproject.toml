@@ -36,6 +36,11 @@ dependencies = [
   "fastapi",
   "uvicorn",
   "python-multipart",
+  "python-docx>=1.1",
+  "markdown-it-py>=3",
+  "reportlab>=4",
+  "matplotlib>=3.8",
+  "contextily>=1.6",
   "geolibre==3.10.1",
   # Local AI models (segment_image, detect_objects). A main dependency, not an
   # extra: it is 14 MB, ships wheels everywhere, and backs tools the UI presents

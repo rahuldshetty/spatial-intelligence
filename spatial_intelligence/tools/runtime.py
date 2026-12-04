@@ -80,6 +80,7 @@ class ToolRuntime:
     events: RuntimeEvents = field(default_factory=RuntimeEvents)
     base_url: str = "http://127.0.0.1:8000/"
     run_id: str | None = None
+    report_id: str | None = None
     approved: bool = False
     services: dict[str, Any] = field(default_factory=dict)
     tool_config: dict[str, Any] = field(default_factory=dict)

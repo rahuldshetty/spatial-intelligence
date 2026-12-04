@@ -16,6 +16,7 @@ DATA = "data"
 RESULTS = "results"
 MAPS = "maps"
 TRACES = "traces"
+REPORTS = "reports"
 
 #: Directories a tool may write into, in layout order.
 WRITABLE_DIRS: tuple[str, ...] = (RESULTS, MAPS, DATA)

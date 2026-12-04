@@ -24,6 +24,7 @@ import { applyTrace, flushPendingTrace, repaintTrace } from "./components/trace.
 import { connectEvents } from "./events.js";
 import { renderCellsOnly } from "./pages/cells.js";
 import { renderDataOnly } from "./pages/data.js";
+import { renderReportsOnly } from "./pages/reports.js";
 import { mountShell, renderShell } from "./pages/shell.js";
 import { syncMap } from "./pages/map.js";
 import { jump } from "./scroll.js";
@@ -44,6 +45,8 @@ export function boot() {
     onJobs: handleJobs,
     onMap: handleMap,
     onFiles: handleFiles,
+    onReports: handleReports,
+    onReportDeleted: handleReportDeleted,
     onSettings: handleSettings,
     onToolConfig: handleToolConfig,
     onDataSources: handleDataSources,
@@ -278,6 +281,19 @@ function handleFiles(payload) {
   if (!payload) return;
   setFiles(payload.files || []);
   renderDataOnly();
+}
+
+function handleReports(payload) {
+  if (!payload) return;
+  setState({ reports: payload.reports || [] });
+  renderReportsOnly();
+}
+
+function handleReportDeleted(payload) {
+  if (!payload || !payload.id) return;
+  const reports = (state.reports || []).filter((report) => report.id !== payload.id);
+  setState({ reports });
+  renderReportsOnly();
 }
 
 function handleSettings(payload) {

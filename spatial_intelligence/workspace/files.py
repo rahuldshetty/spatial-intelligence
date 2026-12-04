@@ -52,7 +52,7 @@ HARNESS_FILES = frozenset(
     {"notebook.ipynb", "workspace.json", "tools.json", "maps/current.geolibre.json"}
 )
 #: Directories the harness owns wholesale (run traces).
-HARNESS_PREFIXES = ("traces/",)
+HARNESS_PREFIXES = ("traces/", "reports/")
 
 
 def is_harness_file(path: str) -> bool:

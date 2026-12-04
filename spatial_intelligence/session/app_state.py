@@ -14,6 +14,7 @@ import sqlite3
 import sys
 import threading
 import traceback
+import uuid
 
 from .. import workflows
 from ..agent import verdict
@@ -22,6 +23,7 @@ from ..agent.runner import PromptRunner, RunnerHooks
 from ..agent.vision import VisionService
 from ..ai import profiles
 from ..contracts.errors import ToolInputError
+from ..contracts.services import NOTEBOOK_SERVICE, REPORT_MAPS_SERVICE, REPORT_SERVICE
 from ..contracts.ids import new_id
 from ..data_sources import DataQuery, DataService, DataSourceRegistry, default_sources
 from ..data_sources.store import (
@@ -33,6 +35,8 @@ from ..data_sources.store import (
     save_workspace_data_source_config,
 )
 from ..map.bridge import reset_bridge
+from ..reports import ReportStore
+from ..reports.maps import ReportMapSession
 from ..map import MAP_LOCK
 from ..settings import prefs
 from ..settings.env import DEFAULT_MODEL, list_workspaces, workspace_root
@@ -59,6 +63,9 @@ from .services import SessionServices
 from .workspace_session import WorkspaceSession
 
 
+REPORT_PREFIX = "report:"
+
+
 class AppState:
     """Single-owner state for the running server."""
 
@@ -81,6 +88,9 @@ class AppState:
         self.notebook = NotebookSession()
         self.workspaces = WorkspaceSession()
         self.conversation = ConversationStore()
+        self.reports = ReportStore()
+        self.reports.on_change = self._publish_report
+        self._snapshot_jobs: set[str] = set()
         self.capture = CaptureBroker(self.bus)
         self.map_bridge = MapBridgeBroker(self.bus)
         self.vision = VisionService(
@@ -127,8 +137,13 @@ class AppState:
                 "map_revision": map_state["revision"],
                 "map_app_url": self.workspaces.map._app_url,
                 "files": self.list_files(),
+                "reports": self.reports.list(),
                 "jobs": self.jobs.snapshot(),
-                "running_cell": self.runs.active_id(),
+                "running_cell": (
+                    None
+                    if str(self.runs.active_id() or "").startswith(REPORT_PREFIX)
+                    else self.runs.active_id()
+                ),
                 "settings": dict(self.settings),
                 "tool_config": effective,
                 "tool_config_source": source,
@@ -138,6 +153,312 @@ class AppState:
     def subscribe(self):
         """Register an SSE subscriber."""
         return self.bus.subscribe()
+    # -- reports ---------------------------------------------------------
+
+    def _publish_report(self, report: dict) -> None:
+        self.bus.publish("report", {"report": report})
+        self.bus.publish("reports", {"reports": self.reports.list()})
+
+    def report_page_payload(self, report_id: str) -> dict:
+        with self.lock:
+            payload = {
+                "report": self.reports.get(report_id),
+                "chat": self.reports.chat(report_id),
+                "map_app_url": self.workspaces.map._app_url,
+                "theme": self.settings.get("theme", "light"),
+                "workspace": self.workspaces.name,
+            }
+        self._schedule_snapshots(report_id)
+        return payload
+
+    def _schedule_snapshots(self, report_id: str) -> None:
+        """Render stale map previews off the request path."""
+        with self.lock:
+            if report_id in self._snapshot_jobs:
+                return
+            self._snapshot_jobs.add(report_id)
+
+        def work() -> None:
+            try:
+                self.reports.ensure_snapshots(report_id)
+            except Exception:
+                traceback.print_exc()
+            finally:
+                with self.lock:
+                    self._snapshot_jobs.discard(report_id)
+
+        threading.Thread(
+            target=work, name=f"report-snapshots-{report_id}", daemon=True
+        ).start()
+
+    def report_create(
+        self,
+        title: str,
+        *,
+        brief: str = "",
+        source_cells: list[str] | None = None,
+        seed_map: bool = False,
+    ) -> dict:
+        project = self.workspaces.project() if seed_map else None
+        with self.lock:
+            report = self.reports.create(
+                title,
+                brief=brief,
+                source_cells=source_cells,
+                source_project=project,
+                source_label="notebook",
+            )
+        self.bus.publish("reports", {"reports": self.reports.list()})
+        return report
+
+    def report_update(self, report_id: str, patch: dict) -> dict:
+        with self.lock:
+            return self.reports.update(report_id, patch)
+
+    def report_duplicate(self, report_id: str) -> dict:
+        with self.lock:
+            return self.reports.duplicate(report_id)
+
+    def report_delete(self, report_id: str) -> None:
+        self.runs.stop(REPORT_PREFIX + report_id)
+        self.jobs.clear_parent(REPORT_PREFIX + report_id)
+        with self.lock:
+            self.reports.delete(report_id)
+        self.bus.publish("report_deleted", {"id": report_id})
+        self.bus.publish("reports", {"reports": self.reports.list()})
+
+    def report_save_map_project(self, report_id: str, map_id: str, project: dict) -> dict:
+        with self.lock:
+            return self.reports.save_map_project(report_id, map_id, project)
+
+    def report_create_map(
+        self, report_id: str, name: str, source: str = "empty"
+    ) -> dict:
+        session = ReportMapSession(self.reports, report_id, source_map=self.workspaces.map)
+        try:
+            return session.create(name, source=source)
+        finally:
+            session.close()
+
+    def report_snapshot(
+        self,
+        report_id: str,
+        block_id: str,
+        image: str,
+        view: dict | None = None,
+        map_revision: int | None = None,
+        side: str | None = None,
+    ) -> dict:
+        from .capture import decode_capture
+
+        capture = decode_capture(image or "", view or {})
+        report = self.reports.get(report_id)
+        block = next(
+            (
+                block
+                for section in report.get("sections") or []
+                for block in section.get("blocks") or []
+                if block.get("id") == block_id
+            ),
+            None,
+        )
+        if block is None:
+            raise KeyError(f"block not found: {block_id}")
+        target = block
+        asset_key = block_id
+        if side in {"left", "right"} and block.get("type") == "comparison":
+            target = block.get(side) or {}
+            asset_key = f"{block_id}-{side}"
+        artifacts = {item["id"]: item for item in report.get("maps") or []}
+        artifact = artifacts.get(target.get("map_id"))
+        if artifact is None:
+            raise ToolInputError("only map blocks can store a snapshot")
+        revision = int(artifact.get("revision") or 0)
+        if map_revision is not None and int(map_revision) != revision:
+            raise ToolInputError("the map changed; refresh the preview before capturing")
+        source = self.reports.save_asset(
+            report_id, asset_key, capture.image, capture.media_type
+        )
+        patch = {
+            "snapshot": source,
+            "snapshot_revision": revision,
+            "snapshot_width": capture.width,
+            "snapshot_height": capture.height,
+            "snapshot_version": uuid.uuid4().hex,
+        }
+        if view:
+            patch["view"] = view
+        if side in {"left", "right"} and block.get("type") == "comparison":
+            target.update(patch)
+            return self.reports.update_block(
+                report_id, block_id, {side: target}
+            )
+        return self.reports.update_block(report_id, block_id, patch)
+
+    def report_chat_submit(self, report_id: str, text: str) -> dict:
+        self.reports.get(report_id)
+        turn = self.reports.begin_turn(report_id, text)
+        self.bus.publish(
+            "report_chat",
+            {"report_id": report_id, "chat": self.reports.chat(report_id)},
+        )
+        self.runs.submit(REPORT_PREFIX + report_id)
+        return turn
+
+    def report_chat_stop(self, report_id: str) -> bool:
+        stopped = self.runs.stop(REPORT_PREFIX + report_id)
+        self.jobs.clear_parent(REPORT_PREFIX + report_id)
+        return stopped
+
+    def list_prompts(self, limit: int = 20) -> list[dict]:
+        with self.lock:
+            rows = []
+            for cell in self.notebook.cells():
+                if cell.get("kind") != "prompt":
+                    continue
+                output = "".join(
+                    item.get("text") or ""
+                    for item in cell.get("outputs") or []
+                    if item.get("output_type") == "stream"
+                )
+                rows.append(
+                    {
+                        "id": cell["id"],
+                        "prompt": cell.get("source") or "",
+                        "status": cell.get("status"),
+                        "output": output[:600],
+                        "updated_at": cell.get("updated_at"),
+                    }
+                )
+            return list(reversed(rows))[: max(1, int(limit))]
+
+    def read_prompt(self, cell_id: str) -> dict:
+        with self.lock:
+            cell = self.notebook.find_or_none(cell_id)
+            if cell is None:
+                raise KeyError(f"cell not found: {cell_id}")
+            steps = [
+                {
+                    "type": step.get("type"),
+                    "name": step.get("name"),
+                    "content": step.get("content"),
+                }
+                for step in cell.get("trace") or []
+                if step.get("type") in {"tool_call", "tool_result"}
+            ]
+            return {
+                "id": cell_id,
+                "prompt": cell.get("source") or "",
+                "status": cell.get("status"),
+                "outputs": cell.get("outputs") or [],
+                "steps": steps,
+                "run_id": cell.get("run_id"),
+            }
+
+    def _report_map_changed(self, report_id: str, map_id: str | None) -> None:
+        artifact = self.reports.touch_map(report_id, map_id)
+        if artifact is not None:
+            self.bus.publish(
+                "report_map", {"report_id": report_id, "map": artifact}
+            )
+
+    def _publish_report_trace(self, report_id: str, turn_id: str, step: dict) -> None:
+        self.reports.append_step(report_id, turn_id, step)
+        self.bus.publish(
+            "report_trace",
+            {"report_id": report_id, "turn_id": turn_id, "step": step},
+        )
+
+    def _report_runner_hooks(
+        self, report_id: str, turn: dict, report_maps: ReportMapSession
+    ) -> RunnerHooks:
+        turn_id = turn["id"]
+
+        def noop(*args, **kwargs):
+            return None
+
+        return RunnerHooks(
+            registry=self.services.report_registry,
+            agent=lambda: self.services.report_agent,
+            plan_store=lambda: self.services.report_plan_store,
+            model=lambda: self.settings.get("model", DEFAULT_MODEL),
+            settings=lambda: self.settings,
+            augment_prompt=lambda source: self.reports.augment_prompt(report_id, source),
+            trace_path=lambda _key: self.reports.turn_trace_path(report_id, turn_id),
+            publish_trace=lambda _key, step: self._publish_report_trace(
+                report_id, turn_id, step
+            ),
+            conversation_begin=noop,
+            conversation_resume=noop,
+            conversation_step=noop,
+            conversation_result=noop,
+            find_recorded_tool=lambda _id: None,
+            record_tool_call=lambda _id, _step: {},
+            record_tool_result=noop,
+            record_agent_response=noop,
+            mark_tool_waiting=noop,
+        )
+
+    def _execute_report(self, report_id: str, token) -> None:
+        turn = self.reports.active_turn(report_id)
+        if turn is None:
+            return
+        runtime = self.services.runtime
+        if runtime is None:
+            return
+        report_maps = ReportMapSession(
+            self.reports, report_id, source_map=self.workspaces.map
+        )
+        finished: dict = {}
+        runtime.services[REPORT_SERVICE] = self.reports
+        runtime.services[REPORT_MAPS_SERVICE] = report_maps
+        try:
+            with self.services.run_scope(
+                REPORT_PREFIX + report_id,
+                report_id=report_id,
+                report_maps=report_maps,
+                on_report_map=lambda: self._report_map_changed(
+                    report_id, report_maps.active_id
+                ),
+            ):
+                runner = PromptRunner(self._report_runner_hooks(report_id, turn, report_maps))
+                outcome = runner.run(
+                    REPORT_PREFIX + report_id,
+                    turn.get("prompt") or "",
+                    [],
+                    token=token,
+                    history=self.reports.message_history(report_id),
+                )
+            finished = self.reports.finish_turn(
+                report_id,
+                turn["id"],
+                status=outcome.status,
+                output=outcome.output,
+                error=outcome.error,
+                usage=outcome.usage,
+            )
+        except Exception as exc:  # keep a failed report run observable in chat
+            traceback.print_exc()
+            finished = self.reports.finish_turn(
+                report_id,
+                turn["id"],
+                status="error",
+                error=str(exc),
+            )
+        finally:
+            report_maps.close()
+            runtime.services.pop(REPORT_MAPS_SERVICE, None)
+            self.services.flush()
+        self.bus.publish(
+            "report_chat",
+            {"report_id": report_id, "turn": finished, "chat": self.reports.chat(report_id)},
+        )
+        try:
+            self._publish_report(self.reports.ensure_snapshots(report_id))
+        except KeyError:
+            pass
+        self.bus.publish("files", {"files": self.list_files()})
+
 
     def unsubscribe(self, subscriber) -> None:
         """Deregister an SSE subscriber."""
@@ -449,6 +770,7 @@ class AppState:
         self.jobs.clear()
         self.services.unbind()
         self.conversation.close()
+        self.reports.close()
 
     def _open_conversation(self, workspace) -> None:
         """Open the history index and import trace files it has not seen.
@@ -485,9 +807,12 @@ class AppState:
             if name != previous:
                 self._leave_workspace("the workspace changed")
             self.notebook.load(workspace)
+            self.reports.open(workspace)
             self._open_conversation(workspace)
             self.jobs.clear()
             runtime = self.services.bind(workspace, self.workspaces.map)
+            runtime.services[REPORT_SERVICE] = self.reports
+            runtime.services[NOTEBOOK_SERVICE] = self
             from ..map.layers import repoint_local_rasters
 
             repoint_local_rasters(self.workspaces.map, workspace, runtime.file_url)
@@ -534,6 +859,7 @@ class AppState:
                 self.jobs.clear()
                 self.services.unbind()
                 self.conversation.close()
+                self.reports.close()
             # Only ever reached when something failed *after* the directory was
             # created by this call: `new` refuses an existing name, so nothing
             # here can hold a user's work.
@@ -965,6 +1291,9 @@ class AppState:
                 self.runs.task_done()
 
     def _execute(self, cell_id: str, token, resume: dict | None) -> None:
+        if cell_id.startswith(REPORT_PREFIX):
+            self._execute_report(cell_id[len(REPORT_PREFIX):], token)
+            return
         with self.lock:
             cell = self.notebook.find_or_none(cell_id)
             if cell is None:

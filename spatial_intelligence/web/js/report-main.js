@@ -7,7 +7,7 @@ import { el, openDialog, toast } from "./dom.js";
 import { icon } from "./icons.js";
 import { renderDocument } from "./report/document.js";
 import { appendStep, renderChatPanel, updateChat } from "./report/chat.js";
-import { exportDocx, exportHtml, exportPdf } from "./report/export.js";
+import { exportDocx, exportHtml, exportPdf, refreshPreviews } from "./report/export.js";
 import * as api from "./report/api.js";
 
 const state = {
@@ -21,7 +21,6 @@ const state = {
 };
 let root;
 let scroll;
-let mapBlocks = [];
 
 function reportIdFromPath() {
   const parts = window.location.pathname.split("/").filter(Boolean);
@@ -46,12 +45,6 @@ const ctx = {
   },
   get theme() {
     return document.documentElement.getAttribute("data-theme") || "light";
-  },
-  get mapBlocks() {
-    return mapBlocks;
-  },
-  registerMap(item) {
-    mapBlocks.push(item);
   },
   updateReport(patch) {
     return run(() => api.updateReport(patch), "Saved");
@@ -83,9 +76,18 @@ const ctx = {
   stopChat() {
     return run(() => api.stopChat());
   },
+  async refreshMaps() {
+    await api.renderMaps();
+    const payload = await api.getReport();
+    state.report = payload.report;
+    if (payload.chat) state.chat = payload.chat;
+    refreshDocument();
+    updateChat(state.chat, ctx);
+  },
   exportHtml,
   exportDocx,
   exportPdf,
+  refreshPreviews,
 };
 
 function run(action, savedText) {
@@ -166,7 +168,6 @@ function refreshDocument() {
   }
   state.pendingRender = false;
   const top = scroll.scrollTop;
-  mapBlocks = [];
   scroll.replaceChildren(renderDocument(state.report, ctx));
   scroll.scrollTop = top;
   const title = document.getElementById("report-title-input");
@@ -278,10 +279,18 @@ function openExportDialog() {
       el("h2", { text: "Export report" }),
       el("p", {
         class: "dialog-note",
-        text: "Map blocks are captured as static images before exporting.",
+        text: "Map previews are refreshed automatically before exporting.",
       })
     );
     const actions = el("div", { class: "dialog-actions" });
+    actions.append(
+      el("button", {
+        class: "secondary",
+        type: "button",
+        text: "Refresh map previews",
+        onclick: () => run(() => refreshPreviews(ctx)),
+      })
+    );
     for (const [label, action] of [
       ["HTML", exportHtml],
       ["PDF", exportPdf],
@@ -292,11 +301,7 @@ function openExportDialog() {
           class: "secondary",
           type: "button",
           text: label,
-          onclick: () =>
-            run(async () => {
-              await action(ctx);
-              toast(label + " export started", "success");
-            }),
+          onclick: () => run(() => action(ctx)),
         })
       );
     }

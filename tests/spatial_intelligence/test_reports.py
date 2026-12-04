@@ -17,6 +17,7 @@ from spatial_intelligence.map.document import create_map, persist_to
 from spatial_intelligence.map import layers as layerops
 from spatial_intelligence.reports import ReportStore
 from spatial_intelligence.reports.maps import ReportMapSession
+from spatial_intelligence.reports.static_map import render_project
 from spatial_intelligence.server import deps
 from spatial_intelligence.server.app import create_app
 from spatial_intelligence.session.app_state import AppState
@@ -104,6 +105,83 @@ class ReportMapIsolationTests(unittest.TestCase):
             self.assertFalse((workspace.maps / "current.geolibre.json").exists())
             session.close()
             store.close()
+        finally:
+            tmp.cleanup()
+
+
+class StaticMapTests(unittest.TestCase):
+    def test_local_raster_renders_a_png_without_the_browser(self):
+        import numpy as np
+        import rasterio
+
+        tmp = tempfile.TemporaryDirectory()
+        try:
+            workspace = Workspace(tmp.name).create()
+            raster = workspace.data / "sample.tif"
+            with rasterio.open(
+                raster,
+                "w",
+                driver="GTiff",
+                width=20,
+                height=20,
+                count=1,
+                dtype="float32",
+                crs="EPSG:4326",
+                transform=rasterio.transform.from_bounds(0, 0, 1, 1, 20, 20),
+            ) as dataset:
+                dataset.write(np.linspace(0, 1, 400).reshape(20, 20), 1)
+            project = {
+                "mapView": {"bbox": [-180, -90, 180, 90]},
+                "layers": [
+                    {
+                        "type": "cog",
+                        "visible": True,
+                        "source": {"url": "http://invalid/data/sample.tif"},
+                        "metadata": {
+                            "geoaiSourcePath": "data/sample.tif",
+                            "bounds": [0, 0, 1, 1],
+                            "rasterState": {"bands": [1], "colormap": "viridis"},
+                        },
+                    }
+                ],
+            }
+            payload = render_project(project, workspace.root)
+            self.assertTrue(payload.startswith(b"\x89PNG"))
+        finally:
+            tmp.cleanup()
+
+
+class DisplayCopyTests(unittest.TestCase):
+    def test_large_three_band_raster_is_downsampled_for_the_browser(self):
+        import numpy as np
+        import rasterio
+        from unittest import mock
+
+        from spatial_intelligence.geo import raster as raster_ops
+
+        tmp = tempfile.TemporaryDirectory()
+        try:
+            workspace = Workspace(tmp.name).create()
+            source = workspace.data / "large.tif"
+            with rasterio.open(
+                source,
+                "w",
+                driver="GTiff",
+                width=40,
+                height=20,
+                count=3,
+                dtype="uint8",
+                crs="EPSG:4326",
+                transform=rasterio.transform.from_bounds(0, 0, 1, 1, 40, 20),
+            ) as dataset:
+                dataset.write(np.ones((3, 20, 40), dtype="uint8") * 100)
+            with mock.patch.object(raster_ops, "MAX_DISPLAY_DIM", 20):
+                target = raster_ops.rgb_display_copy(
+                    workspace, "data/large.tif", [1, 2, 3]
+                )
+            self.assertIsNotNone(target)
+            with rasterio.open(target) as dataset:
+                self.assertEqual((dataset.width, dataset.height), (20, 10))
         finally:
             tmp.cleanup()
 

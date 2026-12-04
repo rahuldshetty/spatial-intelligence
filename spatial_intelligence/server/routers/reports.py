@@ -224,10 +224,20 @@ def stop_chat(report_id: str) -> dict:
     return {"stopped": app_state().report_chat_stop(report_id)}
 
 
+@router.post("/api/reports/{report_id}/render-maps")
+def render_maps(report_id: str) -> dict:
+    return app_state().reports.ensure_snapshots(report_id)
+
+
+@router.post("/api/reports/{report_id}/blocks/{block_id}/render")
+def render_block(report_id: str, block_id: str, side: str | None = None) -> dict:
+    return app_state().reports.render_map_snapshot(report_id, block_id, side)
+
+
 @router.get("/api/reports/{report_id}/export.html")
 def export_html(report_id: str, print: int = 0) -> Response:
     state = app_state()
-    report = state.reports.get(report_id)
+    report = state.reports.ensure_snapshots(report_id)
     workspace = state.workspaces.workspace
     if workspace is None:
         raise ToolInputError("no workspace open")
@@ -249,7 +259,7 @@ def export_html(report_id: str, print: int = 0) -> Response:
 @router.get("/api/reports/{report_id}/export.pdf")
 def export_pdf(report_id: str) -> Response:
     state = app_state()
-    report = state.reports.get(report_id)
+    report = state.reports.ensure_snapshots(report_id)
     workspace = state.workspaces.workspace
     if workspace is None:
         raise ToolInputError("no workspace open")
@@ -269,7 +279,7 @@ def export_pdf(report_id: str) -> Response:
 @router.get("/api/reports/{report_id}/export.docx")
 def export_docx(report_id: str) -> Response:
     state = app_state()
-    report = state.reports.get(report_id)
+    report = state.reports.ensure_snapshots(report_id)
     workspace = state.workspaces.workspace
     if workspace is None:
         raise ToolInputError("no workspace open")

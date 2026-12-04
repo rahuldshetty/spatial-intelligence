@@ -286,9 +286,9 @@ class LayersPack:
         self, path: str, bands: list[int] | None
     ) -> tuple[str, list[int] | None]:
         """Return a browser-renderable path and the band indexes for the layer."""
-        if path.startswith(("http://", "https://")) or not bands or len(bands) != 3:
+        if path.startswith(("http://", "https://")):
             return self._as_cog(path), bands
-        job = self._rt.reporter.job("convert", f"{Path(path).stem} RGB", unit="bands")
+        job = self._rt.reporter.job("convert", f"{Path(path).stem} display", unit="bands")
         with job:
             copy = raster.rgb_display_copy(
                 self._rt.workspace, path, bands, job=job

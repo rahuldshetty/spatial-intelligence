@@ -360,11 +360,17 @@ class ReportPack:
             raise ToolInputError("both map ids must be report map artifacts")
         left = {"map_id": left_map_id, "label": left_label}
         right = {"map_id": right_map_id, "label": right_label}
-        return store.add_block(
+        block = store.add_block(
             report_id,
             section_id,
             {"type": "comparison", "left": left, "right": right, "caption": caption},
         )
+        for side in ("left", "right"):
+            try:
+                store.render_map_snapshot(report_id, block["id"], side)
+            except Exception:
+                pass
+        return block
 
     @tool(core=True, effects=frozenset({Effect.READ}))
     def report_list_map_references(self, map_id: str) -> list[dict]:

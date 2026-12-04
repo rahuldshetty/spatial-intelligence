@@ -47,7 +47,6 @@ function move(array, index, delta) {
 }
 
 export function renderDocument(report, ctx) {
-  if (ctx.mapBlocks) ctx.mapBlocks.length = 0;
   const layout = report.layout || {};
   const article = el("article", {
     class:
@@ -311,10 +310,7 @@ function renderBlockBody(report, block, ctx) {
     return figure;
   }
   if (block.type === "map") {
-    return createMapBlock(block, {
-      ...ctx,
-      registerMap: (item) => ctx.mapBlocks.push(item),
-    });
+    return createMapBlock(block, ctx);
   }
   if (block.type === "comparison") {
     const wrap = el("div", { class: "compare" });
@@ -327,15 +323,16 @@ function renderBlockBody(report, block, ctx) {
             {
               id: block.id,
               side,
-              sideItem: item,
               map_id: item.map_id,
               view: item.view,
               snapshot: item.snapshot,
-              snapshot_revision: item.snapshot_revision,
+              snapshot_version: item.snapshot_version,
+              snapshot_width: item.snapshot_width,
+              snapshot_height: item.snapshot_height,
               caption: item.label || "",
               title: item.label || "Comparison map",
             },
-            { ...ctx, registerMap: (value) => ctx.mapBlocks.push(value) }
+            ctx
           )
         );
       } else if (item.snapshot || item.src) {

@@ -238,10 +238,14 @@ def to_cog_if_needed(
     return written, True
 
 
+#: Longest side of a browser display copy. Larger rasters are downsampled.
+MAX_DISPLAY_DIM = 4096
+
+
 def rgb_display_copy(
     workspace: Workspace,
     path: str,
-    bands: Sequence[int],
+    bands: Sequence[int] | None,
     *,
     job: Job | None = None,
 ) -> Path | None:
@@ -255,22 +259,46 @@ def rgb_display_copy(
     from rasterio.enums import ColorInterp, Resampling
 
     source = workspace.resolve(path, must_exist=True)
-    selected = list(bands)
-    if len(selected) != 3 or any(index < 1 for index in selected):
+    try:
+        dataset = rasterio.open(source)
+    except Exception:
         return None
-    with rasterio.open(source) as dataset:
-        if dataset.count <= 3 or max(selected) > dataset.count:
+    with dataset:
+        selected = list(bands) if bands else []
+        if not selected and dataset.count >= 3:
+            selected = [1, 2, 3]
+        if len(selected) != 3 or any(index < 1 for index in selected):
             return None
-        array = dataset.read(selected)
+        if max(selected) > dataset.count:
+            return None
+        longest = max(dataset.width, dataset.height)
+        needs_copy = (
+            dataset.count > 3
+            or selected != [1, 2, 3]
+            or longest > MAX_DISPLAY_DIM
+        )
+        if not needs_copy:
+            return None
+        scale = min(1.0, MAX_DISPLAY_DIM / longest)
+        width = max(1, int(round(dataset.width * scale)))
+        height = max(1, int(round(dataset.height * scale)))
+        array = dataset.read(
+            selected,
+            out_shape=(3, height, width),
+            resampling=Resampling.average,
+        )
         target = workspace.results / f"{source.stem}_rgb.tif"
+        transform = dataset.transform @ dataset.transform.scale(
+            dataset.width / width, dataset.height / height
+        )
         profile = {
             "driver": "GTiff",
-            "width": dataset.width,
-            "height": dataset.height,
+            "width": width,
+            "height": height,
             "count": 3,
             "dtype": array.dtype.name,
             "crs": dataset.crs,
-            "transform": dataset.transform,
+            "transform": transform,
             "nodata": dataset.nodata,
             "tiled": True,
             "blockxsize": 256,

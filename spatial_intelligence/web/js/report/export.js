@@ -1,42 +1,32 @@
-/* Export actions: refresh stale map snapshots, then download static output. */
+/* Immediate static exports. The server renders missing map snapshots first. */
 
 import { toast } from "../dom.js";
 import * as api from "./api.js";
 
-export async function ensureSnapshots(ctx) {
-  const blocks = ctx.mapBlocks || [];
-  for (const item of blocks) {
-    try {
-      await item.capture();
-    } catch (error) {
-      toast(
-        "Could not capture map " + (item.block.title || item.block.id) + ": " + (error.message || error),
-        "warning"
-      );
-    }
-  }
-}
-
 function download(path) {
-  const link = document.createElement("a");
-  link.href = path;
-  link.download = "";
-  document.body.append(link);
-  link.click();
-  link.remove();
+  const frame = document.createElement("iframe");
+  frame.style.display = "none";
+  frame.src = path;
+  document.body.append(frame);
+  window.setTimeout(() => frame.remove(), 60000);
 }
 
-export async function exportHtml(ctx) {
-  await ensureSnapshots(ctx);
+export async function refreshPreviews(ctx) {
+  await ctx.refreshMaps();
+  toast("Map previews refreshed", "success");
+}
+
+export function exportHtml(ctx) {
   download("/api/reports/" + encodeURIComponent(api.id()) + "/export.html");
+  toast("Preparing HTML export", "info");
 }
 
-export async function exportDocx(ctx) {
-  await ensureSnapshots(ctx);
+export function exportDocx(ctx) {
   download("/api/reports/" + encodeURIComponent(api.id()) + "/export.docx");
+  toast("Preparing DOCX export", "info");
 }
 
-export async function exportPdf(ctx) {
-  await ensureSnapshots(ctx);
+export function exportPdf(ctx) {
   download("/api/reports/" + encodeURIComponent(api.id()) + "/export.pdf");
+  toast("Preparing PDF export", "info");
 }

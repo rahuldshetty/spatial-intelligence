@@ -14,6 +14,7 @@ import sqlite3
 import sys
 import threading
 import traceback
+import uuid
 
 from .. import workflows
 from ..agent import verdict
@@ -89,6 +90,7 @@ class AppState:
         self.conversation = ConversationStore()
         self.reports = ReportStore()
         self.reports.on_change = self._publish_report
+        self._snapshot_jobs: set[str] = set()
         self.capture = CaptureBroker(self.bus)
         self.map_bridge = MapBridgeBroker(self.bus)
         self.vision = VisionService(
@@ -159,13 +161,35 @@ class AppState:
 
     def report_page_payload(self, report_id: str) -> dict:
         with self.lock:
-            return {
+            payload = {
                 "report": self.reports.get(report_id),
                 "chat": self.reports.chat(report_id),
                 "map_app_url": self.workspaces.map._app_url,
                 "theme": self.settings.get("theme", "light"),
                 "workspace": self.workspaces.name,
             }
+        self._schedule_snapshots(report_id)
+        return payload
+
+    def _schedule_snapshots(self, report_id: str) -> None:
+        """Render stale map previews off the request path."""
+        with self.lock:
+            if report_id in self._snapshot_jobs:
+                return
+            self._snapshot_jobs.add(report_id)
+
+        def work() -> None:
+            try:
+                self.reports.ensure_snapshots(report_id)
+            except Exception:
+                traceback.print_exc()
+            finally:
+                with self.lock:
+                    self._snapshot_jobs.discard(report_id)
+
+        threading.Thread(
+            target=work, name=f"report-snapshots-{report_id}", daemon=True
+        ).start()
 
     def report_create(
         self,
@@ -255,7 +279,13 @@ class AppState:
         source = self.reports.save_asset(
             report_id, asset_key, capture.image, capture.media_type
         )
-        patch = {"snapshot": source, "snapshot_revision": revision}
+        patch = {
+            "snapshot": source,
+            "snapshot_revision": revision,
+            "snapshot_width": capture.width,
+            "snapshot_height": capture.height,
+            "snapshot_version": uuid.uuid4().hex,
+        }
         if view:
             patch["view"] = view
         if side in {"left", "right"} and block.get("type") == "comparison":
@@ -424,7 +454,7 @@ class AppState:
             {"report_id": report_id, "turn": finished, "chat": self.reports.chat(report_id)},
         )
         try:
-            self._publish_report(self.reports.get(report_id))
+            self._publish_report(self.reports.ensure_snapshots(report_id))
         except KeyError:
             pass
         self.bus.publish("files", {"files": self.list_files()})

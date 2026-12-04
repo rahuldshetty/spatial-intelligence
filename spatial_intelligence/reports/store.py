@@ -7,6 +7,7 @@ artifact directories; assistant turns reuse the workspace trace format.
 
 from __future__ import annotations
 
+import io
 import json
 import re
 import shutil
@@ -18,6 +19,7 @@ from pathlib import Path
 from ..contracts.errors import ToolInputError, WorkspaceError
 from ..workspace import traces
 from ..workspace.store import Workspace
+from .static_map import render_project
 
 BLOCK_TYPES = frozenset(
     {"markdown", "kpis", "table", "callout", "image", "map", "comparison", "divider"}
@@ -549,7 +551,86 @@ class ReportStore:
                 "snapshot_revision": 0,
                 "span": span if span in BLOCK_SPANS else "full",
             }
-            return self.add_block(report_id, section_id, block)
+            block = self.add_block(report_id, section_id, block)
+        try:
+            return self.render_map_snapshot(report_id, block["id"])
+        except Exception:
+            return block
+
+    def _snapshot_current(self, report: dict, item: dict) -> bool:
+        maps = {artifact.get("id"): artifact for artifact in report.get("maps") or []}
+        artifact = maps.get(item.get("map_id"))
+        if artifact is None:
+            return False
+        revision = int(artifact.get("revision") or 0)
+        return (
+            item.get("preview_kind") == "static"
+            and bool(item.get("snapshot"))
+            and bool(item.get("snapshot_version"))
+            and int(item.get("snapshot_revision") or 0) >= revision
+        )
+
+    def render_map_snapshot(
+        self, report_id: str, block_id: str, side: str | None = None
+    ) -> dict:
+        """Render one map block (or comparison side) from its project."""
+        from PIL import Image
+
+        with self._lock:
+            report = self._load(report_id)
+            _, block, _ = self._find_block(report, block_id)
+            item = block.get(side) if side in {"left", "right"} else block
+            if not isinstance(item, dict):
+                raise KeyError(f"block side not found: {block_id}:{side}")
+            artifact = self._find_map(report, item.get("map_id"))
+            project = _read_json(self._map_project_path(report_id, artifact["id"]))
+            view = item.get("view")
+            if view:
+                project["mapView"] = {
+                    **(project.get("mapView") or {}),
+                    **({"center": view["center"]} if view.get("center") else {}),
+                    **({"zoom": view["zoom"]} if view.get("zoom") is not None else {}),
+                    **({"bbox": view["bbox"]} if view.get("bbox") else {}),
+                }
+            root = (self.root.parent if self.root else Path("."))
+            image = render_project(project, root)
+            with Image.open(io.BytesIO(image)) as probe:
+                width, height = probe.size
+            asset_key = f"{block_id}-{side}" if side else block_id
+            source = self.save_asset(report_id, asset_key, image, "image/png")
+            revision = int(artifact.get("revision") or 0)
+            patch = {
+                "snapshot": source,
+                "snapshot_revision": revision,
+                "snapshot_width": width,
+                "snapshot_height": height,
+                "preview_kind": "static",
+                "snapshot_version": uuid.uuid4().hex,
+            }
+            if side:
+                item.update(patch)
+                return self.update_block(report_id, block_id, {side: item})
+            return self.update_block(report_id, block_id, patch)
+
+    def ensure_snapshots(self, report_id: str) -> dict:
+        """Render every missing or stale map preview, then return the report."""
+        report = self.get(report_id)
+        for section in report.get("sections") or []:
+            for block in section.get("blocks") or []:
+                if block.get("type") == "map" and not self._snapshot_current(report, block):
+                    try:
+                        self.render_map_snapshot(report_id, block["id"])
+                    except Exception:
+                        continue
+                elif block.get("type") == "comparison":
+                    for side in ("left", "right"):
+                        item = block.get(side) or {}
+                        if item.get("map_id") and not self._snapshot_current(report, item):
+                            try:
+                                self.render_map_snapshot(report_id, block["id"], side)
+                            except Exception:
+                                continue
+        return self.get(report_id)
 
     # -- assets ----------------------------------------------------------
 

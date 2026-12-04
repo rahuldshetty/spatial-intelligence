@@ -84,6 +84,18 @@ export function moveBlock(blockId, sectionId, index) {
   });
 }
 
+export function renderMaps() {
+  return request("POST", base() + "/render-maps");
+}
+
+export function renderBlock(blockId, side) {
+  const query = side ? "?side=" + encodeURIComponent(side) : "";
+  return request(
+    "POST",
+    base() + "/blocks/" + encodeURIComponent(blockId) + "/render" + query
+  );
+}
+
 export function saveSnapshot(blockId, image, view, mapRevision, side) {
   return request("POST", base() + "/blocks/" + encodeURIComponent(blockId) + "/snapshot", {
     image,

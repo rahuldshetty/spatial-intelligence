@@ -244,11 +244,23 @@ class ReportApiTests(unittest.TestCase):
         )
         self.assertEqual(saved.status_code, 200, saved.text)
         self.assertTrue(saved.json()["snapshot"].endswith(".png"))
+        self.client.post(
+            "/api/reports/" + report_id + "/sections/" + section["id"] + "/blocks",
+            json={
+                "type": "kpis",
+                "span": "full",
+                "items": [{"label": "Coverage", "value": "34.47", "unit": "km²"}],
+            },
+        )
 
         html = self.client.get("/api/reports/" + report_id + "/export.html")
         self.assertEqual(html.status_code, 200)
         self.assertNotIn("<iframe", html.text)
         self.assertIn("data:image/png;base64,", html.text)
+        self.assertIn('class="report-section-head"', html.text)
+        self.assertIn('class="report-block span-full type-map"', html.text)
+        self.assertIn('class="report-block span-full type-kpis"', html.text)
+        self.assertIn('class="kpi-grid"', html.text)
         docx = self.client.get("/api/reports/" + report_id + "/export.docx")
         self.assertEqual(docx.status_code, 200)
         self.assertTrue(docx.content.startswith(b"PK"))

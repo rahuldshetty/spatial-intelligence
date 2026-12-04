@@ -170,36 +170,91 @@ def missing_snapshots(report: dict) -> list[str]:
     return missing
 
 
+def _block_html(root: Path, block: dict) -> str:
+    body = _block(root, block)
+    if not body:
+        return ""
+    span = block.get("span") or "full"
+    if span not in {"full", "half", "third"}:
+        span = "full"
+    kind = _escape(block.get("type") or "unknown")
+    return (
+        f'<div class="report-block span-{span} type-{kind}">'
+        f'<div class="report-block-body">{body}</div></div>'
+    )
+
+
 def render_html(report: dict, workspace_root: Path, *, print_mode: bool = False) -> str:
     """Return a standalone, script-free HTML document."""
     css = CSS_PATH.read_text(encoding="utf-8") if CSS_PATH.exists() else ""
     sections = []
-    for section in report.get("sections") or []:
-        blocks = "".join(_block(workspace_root, block) for block in section.get("blocks") or [])
+    for index, section in enumerate(report.get("sections") or [], start=1):
+        blocks = "".join(
+            _block_html(workspace_root, block) for block in section.get("blocks") or []
+        )
+        description = (
+            f'<p class="report-section-description">{_escape(section.get("description"))}</p>'
+            if section.get("description")
+            else ""
+        )
         sections.append(
             f'<section class="report-section layout-{_escape(section.get("layout") or "single")}">'
-            f'<h2>{_escape(section.get("title"))}</h2>'
-            + (
-                f'<p class="section-description">{_escape(section.get("description"))}</p>'
-                if section.get("description")
-                else ""
-            )
-            + f'<div class="section-blocks">{blocks}</div></section>'
+            '<div class="report-section-head">'
+            f'<span class="report-section-number">{index:02d}</span>'
+            '<div class="report-section-copy">'
+            f'<h2 class="report-section-title">{_escape(section.get("title"))}</h2>'
+            f"{description}</div></div>"
+            f'<div class="section-blocks">{blocks}</div></section>'
         )
+    layout = report.get("layout") or {}
+    doc_class = (
+        "report-doc"
+        f" layout-{_escape(layout.get('preset') or 'narrative')}"
+        f" density-{_escape(layout.get('density') or 'comfortable')}"
+        f" theme-{_escape(layout.get('theme') or 'professional')}"
+    )
+    meta = "".join(
+        f"<span>{_escape(value)}</span>"
+        for value in (
+            report.get("status") or "draft",
+            report.get("author") or "Spatial Intelligence",
+            layout.get("preset") or "narrative",
+        )
+    )
     script = "<script>window.addEventListener('load',()=>window.print())</script>" if print_mode else ""
     title = _escape(report.get("title"))
     return f"""<!doctype html>
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>{title}</title><style>{css}</style></head>
-<body><main class="report-doc">
+<body><main class="{doc_class}">
 <header class="report-cover"><p class="eyebrow">Spatial Intelligence report</p>
 <h1>{title}</h1>
 <p class="subtitle">{_escape(report.get("subtitle"))}</p>
-<p class="abstract">{_escape(report.get("abstract"))}</p></header>
+<p class="abstract">{_escape(report.get("abstract"))}</p>
+<div class="report-meta">{meta}</div></header>
 {''.join(sections)}
 <footer class="report-footer">{_escape(report.get("author"))} · {_escape(report.get("updated_at"))}</footer>
 </main>{script}</body></html>"""
+
+
+def _docx_inline(paragraph, text: str) -> None:
+    import re
+
+    for token in re.split(r"(\*\*.+?\*\*|`[^`]+`|\*[^*]+\*)", str(text or "")):
+        if not token:
+            continue
+        if token.startswith("**") and token.endswith("**"):
+            run = paragraph.add_run(token[2:-2])
+            run.bold = True
+        elif token.startswith("`") and token.endswith("`"):
+            run = paragraph.add_run(token[1:-1])
+            run.font.name = "Consolas"
+        elif token.startswith("*") and token.endswith("*"):
+            run = paragraph.add_run(token[1:-1])
+            run.italic = True
+        else:
+            paragraph.add_run(token)
 
 
 def _markdown_paragraphs(document, text: str) -> None:
@@ -208,12 +263,53 @@ def _markdown_paragraphs(document, text: str) -> None:
         if not stripped:
             continue
         if stripped.startswith(("- ", "* ")):
-            document.add_paragraph(stripped[2:], style="List Bullet")
+            _docx_inline(document.add_paragraph(style="List Bullet"), stripped[2:])
         elif stripped.startswith("#"):
             level = min(3, len(stripped) - len(stripped.lstrip("#")))
-            document.add_heading(stripped.lstrip("#").strip(), level=level)
+            _docx_inline(
+                document.add_heading(level=level),
+                stripped.lstrip("#").strip(),
+            )
         else:
-            document.add_paragraph(stripped)
+            _docx_inline(document.add_paragraph(), stripped)
+
+
+def _shade_docx_cell(cell, fill: str) -> None:
+    from docx.oxml import OxmlElement
+    from docx.oxml.ns import qn
+
+    properties = cell._tc.get_or_add_tcPr()
+    shading = OxmlElement("w:shd")
+    shading.set(qn("w:fill"), fill)
+    properties.append(shading)
+
+
+def _docx_kpis(document, items: list[dict]) -> None:
+    from docx.shared import Pt
+    from math import ceil
+
+    if not items:
+        return
+    rows = ceil(len(items) / 2)
+    table = document.add_table(rows=rows, cols=2)
+    table.autofit = True
+    for index, item in enumerate(items):
+        cell = table.rows[index // 2].cells[index % 2]
+        cell.text = ""
+        value = cell.paragraphs[0]
+        run = value.add_run(f"{item.get('value', '')}{item.get('unit', '')}")
+        run.bold = True
+        run.font.size = Pt(15)
+        label = cell.add_paragraph()
+        label_run = label.add_run(str(item.get("label") or ""))
+        label_run.bold = True
+        label_run.font.size = Pt(8.5)
+        if item.get("note"):
+            note = cell.add_paragraph()
+            note_run = note.add_run(str(item["note"]))
+            note_run.font.size = Pt(7.5)
+        _shade_docx_cell(cell, "F4F6FB")
+    document.add_paragraph()
 
 
 def _docx_image(document, path: Path, width_inches: float = 6.2) -> None:
@@ -242,7 +338,6 @@ def render_docx(report: dict, workspace_root: Path) -> bytes:
     if report.get("abstract"):
         document.add_paragraph(report["abstract"])
     for section in report.get("sections") or []:
-        document.add_page_break()
         document.add_heading(section.get("title") or "Section", level=1)
         if section.get("description"):
             document.add_paragraph(section["description"])
@@ -251,25 +346,35 @@ def render_docx(report: dict, workspace_root: Path) -> bytes:
             if kind == "markdown":
                 _markdown_paragraphs(document, block.get("text"))
             elif kind == "kpis":
-                for item in block.get("items") or []:
-                    paragraph = document.add_paragraph()
-                    paragraph.add_run(f"{item.get('value', '')}{item.get('unit', '')}  ").bold = True
-                    paragraph.add_run(str(item.get("label") or ""))
+                _docx_kpis(document, block.get("items") or [])
             elif kind == "table":
                 columns = block.get("columns") or []
                 rows = block.get("rows") or []
+                if block.get("title"):
+                    document.add_heading(str(block["title"]), level=3)
                 table = document.add_table(rows=1, cols=max(1, len(columns)))
                 table.style = "Table Grid"
                 for index, column in enumerate(columns):
-                    table.rows[0].cells[index].text = str(column)
+                    cell = table.rows[0].cells[index]
+                    cell.text = str(column)
+                    _shade_docx_cell(cell, "EEF0F4")
                 for row in rows:
                     cells = table.add_row().cells
                     for index, cell in enumerate(row[: len(columns)]):
                         cells[index].text = str(cell)
+                if block.get("caption"):
+                    document.add_paragraph(str(block["caption"]), style="Caption")
+                if block.get("source"):
+                    document.add_paragraph(str(block["source"]), style="Caption")
             elif kind == "callout":
-                paragraph = document.add_paragraph()
-                paragraph.add_run(str(block.get("title") or "")).bold = True
-                paragraph.add_run(" " + str(block.get("text") or ""))
+                table = document.add_table(rows=1, cols=1)
+                cell = table.cell(0, 0)
+                cell.text = ""
+                title = cell.paragraphs[0]
+                title.add_run(str(block.get("title") or "")).bold = True
+                body = cell.add_paragraph()
+                _docx_inline(body, str(block.get("text") or ""))
+                _shade_docx_cell(cell, "F4F6FB")
             elif kind in {"image", "map"}:
                 path = _asset(workspace_root, block.get("snapshot") or block.get("src"))
                 if path is not None:
@@ -308,7 +413,7 @@ def _pdf_markdown(story, text: str, styles) -> None:
     paragraph = []
     def flush():
         if paragraph:
-            story.append(Paragraph(" ".join(paragraph), styles["Body"]))
+            story.append(Paragraph(_pdf_inline(" ".join(paragraph)), styles["Body"]))
             story.append(Spacer(1, 5))
             paragraph.clear()
 
@@ -342,6 +447,44 @@ def _pdf_image(path: Path, max_width: float = 470, max_height: float = 310):
     return PDFImage(str(path), width=width * scale, height=height * scale)
 
 
+def _pdf_kpis(items: list[dict], styles, width: float):
+    from reportlab.lib import colors
+    from reportlab.platypus import Paragraph, Table, TableStyle
+
+    cards = []
+    for item in items:
+        value = _pdf_inline(f"{item.get('value', '')}{item.get('unit', '')}")
+        card = [
+            Paragraph(value, styles["KpiValue"]),
+            Paragraph(_pdf_inline(item.get("label")), styles["KpiLabel"]),
+        ]
+        if item.get("note"):
+            card.append(Paragraph(_pdf_inline(item.get("note")), styles["KpiNote"]))
+        cards.append(card)
+    per_row = 4
+    rows = []
+    for start in range(0, len(cards), per_row):
+        chunk = cards[start : start + per_row]
+        chunk += [[] for _ in range(per_row - len(chunk))]
+        rows.append(chunk)
+    table = Table(rows, colWidths=[width / per_row] * per_row)
+    table.setStyle(
+        TableStyle(
+            [
+                ("BACKGROUND", (0, 0), (-1, -1), colors.HexColor("#f4f6fb")),
+                ("BOX", (0, 0), (-1, -1), 0.5, colors.HexColor("#dde2ea")),
+                ("INNERGRID", (0, 0), (-1, -1), 0.4, colors.HexColor("#e5e9f0")),
+                ("VALIGN", (0, 0), (-1, -1), "TOP"),
+                ("LEFTPADDING", (0, 0), (-1, -1), 7),
+                ("RIGHTPADDING", (0, 0), (-1, -1), 7),
+                ("TOPPADDING", (0, 0), (-1, -1), 6),
+                ("BOTTOMPADDING", (0, 0), (-1, -1), 6),
+            ]
+        )
+    )
+    return table
+
+
 def render_pdf(report: dict, workspace_root: Path) -> bytes:
     """Return a compact A4 PDF built from the same typed blocks as HTML/DOCX."""
     from reportlab.lib import colors
@@ -350,7 +493,6 @@ def render_pdf(report: dict, workspace_root: Path) -> bytes:
     from reportlab.lib.units import mm
     from reportlab.platypus import (
         HRFlowable,
-        PageBreak,
         Paragraph,
         SimpleDocTemplate,
         Spacer,
@@ -393,8 +535,16 @@ def render_pdf(report: dict, workspace_root: Path) -> bytes:
             textColor=colors.HexColor("#7a8494"), spaceBefore=2, spaceAfter=8,
         ),
         "KpiValue": ParagraphStyle(
-            "ReportKpi", parent=base["Heading2"], fontSize=16, leading=19,
+            "ReportKpi", parent=base["Heading2"], fontSize=15, leading=18,
             textColor=colors.HexColor("#172033"),
+        ),
+        "KpiLabel": ParagraphStyle(
+            "ReportKpiLabel", parent=base["Normal"], fontSize=8.4, leading=10,
+            spaceBefore=2, textColor=colors.HexColor("#172033"),
+        ),
+        "KpiNote": ParagraphStyle(
+            "ReportKpiNote", parent=base["Normal"], fontSize=7.2, leading=9,
+            spaceBefore=2, textColor=colors.HexColor("#5c6677"),
         ),
     }
 
@@ -424,10 +574,12 @@ def render_pdf(report: dict, workspace_root: Path) -> bytes:
         story.append(Paragraph(_pdf_inline(report["subtitle"]), styles["Subtitle"]))
     if report.get("abstract"):
         story.append(Paragraph(_pdf_inline(report["abstract"]), styles["Body"]))
-    story.append(Spacer(1, 8))
+    story.append(Spacer(1, 10))
+    story.append(HRFlowable(width="100%", color=colors.HexColor("#172033"), thickness=1))
+    story.append(Spacer(1, 12))
 
     for section in report.get("sections") or []:
-        story.append(PageBreak())
+        story.append(Spacer(1, 4))
         story.append(Paragraph(_pdf_inline(section.get("title") or "Section"), styles["H1"]))
         if section.get("description"):
             story.append(Paragraph(_pdf_inline(section["description"]), styles["Body"]))
@@ -436,35 +588,15 @@ def render_pdf(report: dict, workspace_root: Path) -> bytes:
             if kind == "markdown":
                 _pdf_markdown(story, block.get("text"), styles)
             elif kind == "kpis":
-                rows = []
-                for item in block.get("items") or []:
-                    value = _pdf_inline(
-                        f"{item.get('value', '')}{item.get('unit', '')}"
-                    )
-                    rows.append(
-                        [
-                            Paragraph(value, styles["KpiValue"]),
-                            Paragraph(_pdf_inline(item.get("label")), styles["Body"]),
-                        ]
-                    )
-                if rows:
-                    table = Table(
-                        rows,
-                        colWidths=[doc_width(document) * 0.28, doc_width(document) * 0.72],
-                    )
-                    table.setStyle(
-                        TableStyle(
-                            [
-                                ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
-                                ("BOTTOMPADDING", (0, 0), (-1, -1), 4),
-                            ]
-                        )
-                    )
-                    story.append(table)
+                items = block.get("items") or []
+                if items:
+                    story.append(_pdf_kpis(items, styles, doc_width(document)))
                     story.append(Spacer(1, 6))
             elif kind == "table":
                 columns = block.get("columns") or []
                 rows = block.get("rows") or []
+                if block.get("title"):
+                    story.append(Paragraph(_pdf_inline(block["title"]), styles["H3"]))
                 data = [
                     [Paragraph(_pdf_inline(cell), styles["Body"]) for cell in columns]
                 ] + [
@@ -490,6 +622,8 @@ def render_pdf(report: dict, workspace_root: Path) -> bytes:
                     story.append(Spacer(1, 5))
                 if block.get("caption"):
                     story.append(Paragraph(_pdf_inline(block["caption"]), styles["Caption"]))
+                if block.get("source"):
+                    story.append(Paragraph(_pdf_inline(block["source"]), styles["Caption"]))
             elif kind == "callout":
                 content = [
                     Paragraph(_pdf_inline(block.get("title")), styles["H3"]),

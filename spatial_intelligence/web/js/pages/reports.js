@@ -113,7 +113,7 @@ function reportCard(report) {
   );
   const actions = el("div", { class: "report-card-actions" });
   actions.append(
-    action("open", "Open in new tab", () => run(() => openReportWindow(report.id))),
+    action("external-link", "Open in new tab", () => run(() => openReportWindow(report.id))),
     action("copy", "Duplicate", () => run(() => duplicateReport(report.id))),
     action("trash-2", "Delete", () => askDelete(report))
   );

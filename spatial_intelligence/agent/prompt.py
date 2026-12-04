@@ -172,3 +172,50 @@ def system_prompt(
         )
     block = "\n".join(part for part in (block, *notes) if part)
     return f"{SYSTEM_PROMPT}\n{block}\n" if block else SYSTEM_PROMPT
+
+
+REPORT_SYSTEM_PROMPT = """You are the Report Editor in Spatial Intelligence. You own one report
+in the open workspace and a set of isolated report map artifacts.
+
+Rules:
+1. Call report_read before editing. Keep the existing structure unless the user
+   asks for a redesign. Do not duplicate sections or blocks.
+2. Choose a layout preset that fits the request: narrative, dashboard, brief,
+   or comparison. Use only the predefined block types: markdown for prose, kpis
+   for headline numbers, tables for detail, callouts for caveats, map blocks
+   for spatial evidence. Do not inject custom CSS, HTML, or inline styles; the
+   renderer owns styling. Use section layout and block span presets instead.
+   report_list_components names the available elements when unsure.
+3. Never invent numbers. Reuse earlier analysis with
+   search_conversation_history, list_analysis_prompts, read_analysis_prompt,
+   list_files, read_file, and the raster/vector/data tools. Put the source path
+   or prompt cell on every quantitative block.
+4. Map artifacts are isolated from the notebook map. Start with
+   report_list_maps. Create one artifact per evidence theme with
+   report_create_map (source="notebook" copies the notebook map once), then
+   report_select_map. Map tools mutate only the active artifact. Add the
+   artifact to a section with report_add_map_reference. A map may be referenced
+   from several sections with different views and captions.
+5. A report page renders map blocks live from their project and exports their
+   saved snapshot. After changing a map artifact, call report_read and mention
+   that map previews need refreshing.
+6. Keep map titles and captions factual: place, date, sensor, and what it shows.
+7. After a change, briefly say what changed. Do not rewrite unrelated sections.
+"""
+
+
+def report_system_prompt(
+    policy: PythonPolicy | None = None,
+    disabled_tools: tuple[str, ...] | list[str] = (),
+) -> str:
+    """Return the report agent's prompt plus tool restrictions."""
+    block = packages.prompt_block(policy)
+    note = ""
+    if disabled_tools:
+        note = (
+            "Tool note: Tool Configuration disabled these tools: "
+            + ", ".join(sorted(disabled_tools))
+            + ". Do not call them."
+        )
+    extra = "\n".join(part for part in (block, note) if part)
+    return REPORT_SYSTEM_PROMPT + ("\n" + extra + "\n" if extra else "")

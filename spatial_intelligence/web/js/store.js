@@ -23,6 +23,7 @@ export const state = {
   map_revision: 0,
   map_app_url: null,
   files: [],
+  reports: [],
   jobs: [],
   selected_tab: "Cells",
   settings: { ...DEFAULT_SETTINGS },
@@ -50,6 +51,7 @@ export function setState(patch) {
   const next = { ...patch };
   if ("cells" in next) next.cells = normalizeCells(next.cells);
   if ("files" in next) next.files = normalizeFilePaths(next.files);
+  if ("reports" in next) next.reports = normalizeReports(next.reports);
   if ("jobs" in next) next.jobs = normalizeJobs(next.jobs);
   Object.assign(state, next);
   if ("settings" in next) applyTheme();
@@ -97,6 +99,7 @@ export function applySnapshot(snapshot) {
         : state.map_revision,
     map_app_url: snap.map_app_url != null ? snap.map_app_url : null,
     files: snap.files || [],
+    reports: snap.reports || [],
     jobs: snap.jobs || [],
     settings: snap.settings || state.settings,
     tool_config: snap.tool_config || state.tool_config,
@@ -225,6 +228,12 @@ export function usageTotals() {
     cacheRead += usage.cache_read_tokens || 0;
   }
   return { input, output, requests, toolCalls, cost, cacheRead, has };
+}
+
+function normalizeReports(reports) {
+  return Array.isArray(reports)
+    ? reports.filter((report) => report && typeof report.id === "string")
+    : [];
 }
 
 function normalizeFilePaths(files) {

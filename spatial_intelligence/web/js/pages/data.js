@@ -28,7 +28,9 @@ export function manageableWorkspaceFiles(files = state.files) {
       typeof path === "string" &&
       !HARNESS_FILES.has(path) &&
       path !== "traces" &&
-      !path.startsWith("traces/")
+      !path.startsWith("traces/") &&
+      path !== "reports" &&
+      !path.startsWith("reports/")
   );
 }
 

@@ -16,11 +16,13 @@ import { state, setState } from "../store.js";
 import { hold, isFollowing, scrollTo, watchOutput } from "../scroll.js";
 import { renderAddCellRow, renderCellsTab } from "./cells.js";
 import { manageableWorkspaceFiles, renderDataTab } from "./data.js";
+import { renderReportsTab } from "./reports.js";
 import { mountMap, syncMap } from "./map.js";
 
 const TABS = [
   { name: "Cells", icon: "notebook" },
   { name: "Data", icon: "database" },
+  { name: "Reports", icon: "file" },
 ];
 const PANEL_WIDTH_KEY = "spatial.panelWidth";
 const PANEL_MIN = 320;
@@ -96,7 +98,9 @@ export function renderSidePanel() {
 }
 
 export function renderTabContent() {
-  return state.selected_tab === "Data" ? renderDataTab() : renderCellsTab();
+  if (state.selected_tab === "Data") return renderDataTab();
+  if (state.selected_tab === "Reports") return renderReportsTab();
+  return renderCellsTab();
 }
 
 function appendToPanel(panel, ...nodes) {
@@ -114,7 +118,9 @@ function tabButton(tab) {
   const count =
     tab.name === "Data"
       ? manageableWorkspaceFiles(state.files).length
-      : state.cells.length;
+      : tab.name === "Reports"
+        ? state.reports.length
+        : state.cells.length;
   if (count) button.append(el("span", { class: "tab-count", text: String(count) }));
   button.addEventListener("click", () => setState({ selected_tab: tab.name }));
   return button;

@@ -205,6 +205,7 @@ class PromptRunner:
         *,
         token: CancellationToken,
         resume: dict | None = None,
+        history: list | None = None,
     ) -> RunOutcome:
         """Run (or resume) a prompt, mapping cancellation and crashes to outcomes.
 
@@ -214,7 +215,9 @@ class PromptRunner:
         """
         try:
             return asyncio.run(
-                self.run_async(cell_id, source, token, trace_steps, resume=resume)
+                self.run_async(
+                    cell_id, source, token, trace_steps, resume=resume, history=history
+                )
             )
         except RunCancelled:
             self._finish_trace(cell_id, status="stopped")
@@ -231,6 +234,7 @@ class PromptRunner:
         trace_steps: list[dict],
         *,
         resume: dict | None = None,
+        history: list | None = None,
     ) -> RunOutcome:
         """Drive the agent until it finishes, fails, pauses, or is cancelled."""
         hooks = self.hooks
@@ -313,7 +317,7 @@ class PromptRunner:
             try:
                 result = await agent.run(
                     prompt,
-                    message_history=resume.get("messages") if resume else None,
+                    message_history=resume.get("messages") if resume else history,
                     deferred_tool_results=resume.get("deferred_results") if resume else None,
                     conversation_id=resume.get("conversation_id") if resume else None,
                     event_stream_handler=on_events,

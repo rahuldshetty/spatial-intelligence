@@ -79,6 +79,7 @@ class StateRouteTests(ServerTestCase):
                 "map_app_url",
                 "map_project",
                 "map_revision",
+                "reports",
                 "running_cell",
                 "settings",
                 "tool_config",

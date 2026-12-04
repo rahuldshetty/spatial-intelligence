@@ -52,6 +52,7 @@ def build_agent(
     context_window: int = 0,
     python_policy: PythonPolicy | None = None,
     disabled_tools: tuple[str, ...] | list[str] = (),
+    system_prompt_text: str | None = None,
 ) -> BuiltAgent:
     """Build a pydantic-ai ``Agent`` with every registered tool.
 
@@ -67,7 +68,8 @@ def build_agent(
     plan_store = InMemoryPlanStore()
     agent: Agent = Agent(
         resolve_model(model() if callable(model) else model),
-        system_prompt=system_prompt(python_policy, disabled_tools),
+        system_prompt=system_prompt_text
+        or system_prompt(python_policy, disabled_tools),
         output_type=[str, DeferredToolRequests],
         retries={"tools": tool_retries},
         capabilities=[

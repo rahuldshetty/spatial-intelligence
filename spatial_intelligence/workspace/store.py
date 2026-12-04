@@ -53,6 +53,10 @@ class Workspace:
         return self.root / _paths.TRACES
 
     @property
+    def reports(self) -> Path:
+        return self.root / _paths.REPORTS
+
+    @property
     def conversation_db(self) -> Path:
         """The searchable index of this workspace's earlier prompts and steps."""
         return self.traces / "conversation.db"
@@ -65,7 +69,7 @@ class Workspace:
 
     def create(self) -> "Workspace":
         """Create the directory tree and manifest; idempotent."""
-        for directory in (self.data, self.results, self.maps, self.traces):
+        for directory in (self.data, self.results, self.maps, self.traces, self.reports):
             directory.mkdir(parents=True, exist_ok=True)
         if not self._manifest_path.exists():
             self._write_manifest(

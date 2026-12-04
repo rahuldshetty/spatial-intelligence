@@ -15,6 +15,7 @@ from typing import Any
 from pydantic_ai_harness.compaction import DEFAULT_CONTEXT_WINDOW
 
 from ..agent.builder import BuiltAgent, build_agent
+from ..agent.prompt import report_system_prompt
 from ..agent.vision import VisionService
 from ..ai.manager import MANAGER_SERVICE
 from ..contracts.errors import RuntimeNotBoundError
@@ -27,9 +28,10 @@ from ..contracts.services import (
 )
 from ..data_sources import DataSourceRegistry, default_sources
 from ..data_sources.store import effective_data_source_config
+from ..map.document import persist_to
 from ..pythonruntime.policy import PythonPolicy
 from ..settings.env import server_base_url
-from ..tools.build import default_registry
+from ..tools.build import default_registry, report_registry
 from ..tools.config import apply_tool_config, normalize_tool_config
 from ..tools.packs.vision import VisionPack
 from ..tools.registry import ToolRegistry
@@ -119,8 +121,10 @@ class SessionServices:
         self._conversation = conversation
         self._recall = recall
         self._registry: ToolRegistry | None = None
+        self._report_registry: ToolRegistry | None = None
         self._runtime: ToolRuntime | None = None
         self._built: BuiltAgent | None = None
+        self._report_built: BuiltAgent | None = None
         self.map_notifier = MapNotifier(self._publish_map)
 
     # -- accessors -------------------------------------------------------
@@ -161,6 +165,22 @@ class SessionServices:
     def plan_store(self) -> Any:
         """The session agent's plan store, or ``None`` when unbound."""
         return self._built.plan_store if self._built is not None else None
+
+    @property
+    def report_registry(self) -> ToolRegistry:
+        if self._report_registry is None:
+            raise RuntimeNotBoundError("no workspace is open")
+        return self._report_registry
+
+    @property
+    def report_agent(self) -> Any:
+        if self._report_built is None:
+            raise RuntimeNotBoundError("no report agent is built; open a workspace first")
+        return self._report_built.agent
+
+    @property
+    def report_plan_store(self) -> Any:
+        return self._report_built.plan_store if self._report_built is not None else None
 
     # -- lifecycle -------------------------------------------------------
 
@@ -203,11 +223,14 @@ class SessionServices:
         )
         registry = default_registry(runtime)
         apply_tool_config(registry, config)
+        report = report_registry(runtime)
+        apply_tool_config(report, config)
         # The capability pack reads the registry back out of the service bag, so
         # discovery can annotate the capabilities it advertises with each tool's
         # registry summary without a second source of truth.
         runtime.services[REGISTRY_SERVICE] = registry
         self._registry = registry
+        self._report_registry = report
         self._runtime = runtime
         self.rebuild_agent()
         # A probe may have completed between the pack check above and this
@@ -227,8 +250,10 @@ class SessionServices:
                 # prevent.
                 manager.close()
         self._registry = None
+        self._report_registry = None
         self._runtime = None
         self._built = None
+        self._report_built = None
 
     def rebind(self) -> None:
         """Rebuild the registry, runtime, and agent for the open workspace.
@@ -242,18 +267,36 @@ class SessionServices:
             self.bind(runtime.workspace, runtime.map)
 
     def rebuild_agent(self) -> None:
-        """(Re)build the agent from the current settings and registry."""
+        """(Re)build the notebook and report agents from current settings."""
         if self._registry is None or self._runtime is None:
             return
         config = normalize_tool_config(self._tool_config())
+        model = lambda: self._settings().get("model", "")  # noqa: E731
+        window = int(self._settings().get("context_window", 0) or 0)
         absent = [name for name in config["disabled_tools"] if name not in self._registry]
         self._built = build_agent(
             self._registry,
-            lambda: self._settings().get("model", ""),
-            context_window=int(self._settings().get("context_window", 0) or 0),
+            model,
+            context_window=window,
             python_policy=self._runtime.python_policy,
             disabled_tools=absent,
         )
+        if self._report_registry is not None:
+            report_absent = [
+                name
+                for name in config["disabled_tools"]
+                if name not in self._report_registry
+            ]
+            self._report_built = build_agent(
+                self._report_registry,
+                model,
+                context_window=window,
+                python_policy=self._runtime.python_policy,
+                disabled_tools=report_absent,
+                system_prompt_text=report_system_prompt(
+                    self._runtime.python_policy, report_absent
+                ),
+            )
 
     def sync_vision(self) -> None:
         """Add or remove the image tool after a probe, then rebuild the agent.
@@ -280,7 +323,14 @@ class SessionServices:
         self.rebuild_agent()
 
     @contextmanager
-    def run_scope(self, cell_id: str) -> Iterator[ToolRuntime]:
+    def run_scope(
+        self,
+        cell_id: str,
+        *,
+        report_id: str | None = None,
+        report_maps: Any | None = None,
+        on_report_map: Callable[[], None] | None = None,
+    ) -> Iterator[ToolRuntime]:
         """Point the session runtime at one run for the duration of the block.
 
         Packs hold a single runtime reference, so run-scoped fields (the owning
@@ -296,15 +346,36 @@ class SessionServices:
         runtime = self._runtime
         if runtime is None:
             raise RuntimeNotBoundError("no workspace is open")
+        previous_map = runtime.map
+        previous_events = runtime.events
+        previous_registry = runtime.services.get(REGISTRY_SERVICE)
         runtime.run_id = cell_id
+        runtime.report_id = report_id
         runtime.reporter = self._jobs.reporter(
-            parent_id=cell_id, anchor=self._anchor_for(cell_id)
+            parent_id=cell_id, anchor=None if report_id else self._anchor_for(cell_id)
         )
         runtime.approved = self._approval_granted()
+        if report_id and report_maps is not None:
+            runtime.map = report_maps.active_map
+            runtime.services[REGISTRY_SERVICE] = self._report_registry
+            runtime.events = RuntimeEvents(
+                files_changed=self._publish_files,
+                map_changed=on_report_map,
+                recall=self._recall,
+            )
         try:
-            yield runtime
+            if report_id and report_maps is not None:
+                with persist_to(lambda: report_maps.persist_path):
+                    yield runtime
+            else:
+                yield runtime
         finally:
             runtime.run_id = None
+            runtime.report_id = None
+            runtime.map = previous_map
+            runtime.events = previous_events
+            if previous_registry is not None:
+                runtime.services[REGISTRY_SERVICE] = previous_registry
             runtime.reporter = self._jobs.reporter()
             runtime.approved = self._approval_granted()
 

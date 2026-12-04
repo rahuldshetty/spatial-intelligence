@@ -22,6 +22,7 @@ from .routers import (
     events,
     files,
     map as map_router,
+    reports,
     state,
     tools,
     workspace,
@@ -81,6 +82,7 @@ def create_app() -> FastAPI:
     app.include_router(files.router)
     app.include_router(drone.router)
     app.include_router(map_router.router)
+    app.include_router(reports.router)
     app.include_router(events.router)
     app.mount("/static", NoCacheStaticFiles(directory=WEB_DIR), name="static")
 

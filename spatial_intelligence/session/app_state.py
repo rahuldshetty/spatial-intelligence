@@ -172,7 +172,6 @@ class AppState:
         title: str,
         *,
         brief: str = "",
-        template: str = "blank",
         source_cells: list[str] | None = None,
         seed_map: bool = False,
     ) -> dict:
@@ -181,7 +180,6 @@ class AppState:
             report = self.reports.create(
                 title,
                 brief=brief,
-                template=template,
                 source_cells=source_cells,
                 source_project=project,
                 source_label="notebook",

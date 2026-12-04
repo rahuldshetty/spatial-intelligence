@@ -16,7 +16,6 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from ..contracts.errors import ToolInputError, WorkspaceError
-from ..contracts.ids import new_id
 from ..workspace import traces
 from ..workspace.store import Workspace
 
@@ -29,30 +28,7 @@ REPORT_FIELDS = frozenset(
 SECTION_LAYOUTS = frozenset({"single", "two-column", "dashboard"})
 REPORT_LAYOUTS = frozenset({"narrative", "dashboard", "brief", "comparison"})
 BLOCK_SPANS = frozenset({"full", "half", "third"})
-TEMPLATES = {
-    "blank": [],
-    "impact": [
-        ("Executive summary", "The findings, the affected area, and the headline numbers."),
-        ("Study area", "Where the analysis was carried out, with a locator map."),
-        ("Method", "Inputs, dates, sensors, and processing."),
-        ("Findings", "Measured results and spatial evidence."),
-        ("Impact", "People, buildings, and landmarks affected."),
-        ("Recommendations", "What to do next."),
-    ],
-    "comparison": [
-        ("Overview", "What is being compared and why."),
-        ("Sites", "The candidate sites and their evidence."),
-        ("Side by side", "Maps and metrics for each option."),
-        ("Conclusion", "Which option wins and why."),
-    ],
-    "profile": [
-        ("Dataset", "Source, extent, and resolution."),
-        ("Quality", "Coverage, gaps, and caveats."),
-        ("Statistics", "Distributions and summary values."),
-        ("Preview", "A rendered view of the data."),
-        ("Notes", "Anything the reader needs to know."),
-    ],
-}
+
 
 
 def now_iso() -> str:
@@ -209,7 +185,6 @@ class ReportStore:
         title: str,
         *,
         brief: str = "",
-        template: str = "blank",
         source_cells: list[str] | None = None,
         source_project: dict | None = None,
         source_label: str = "notebook",
@@ -239,16 +214,7 @@ class ReportStore:
                 "tags": [],
                 "source_cells": source_cells or [],
                 "maps": [],
-                "sections": [
-                    {
-                        "id": new_id(),
-                        "title": name,
-                        "description": detail,
-                        "layout": "single",
-                        "blocks": [],
-                    }
-                    for name, detail in TEMPLATES.get(template, [])
-                ],
+                "sections": [],
             }
             if source_project is not None:
                 map_id = f"map-{uuid.uuid4().hex[:8]}"

@@ -37,8 +37,8 @@ class ReportStoreTests(unittest.TestCase):
         self._tmp.cleanup()
 
     def test_report_document_lifecycle(self):
-        report = self.store.create("Flood impact", template="impact")
-        self.assertTrue(report["sections"])
+        report = self.store.create("Flood impact")
+        self.assertEqual(report["sections"], [])
         self.assertEqual(self.store.list()[0]["title"], "Flood impact")
 
         section = self.store.add_section(report["id"], "Findings", "numbers")
@@ -174,6 +174,9 @@ class ReportApiTests(unittest.TestCase):
         docx = self.client.get("/api/reports/" + report_id + "/export.docx")
         self.assertEqual(docx.status_code, 200)
         self.assertTrue(docx.content.startswith(b"PK"))
+        pdf = self.client.get("/api/reports/" + report_id + "/export.pdf")
+        self.assertEqual(pdf.status_code, 200)
+        self.assertTrue(pdf.content.startswith(b"%PDF"))
 
 
 class ReportAgentTests(unittest.TestCase):

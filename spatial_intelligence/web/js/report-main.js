@@ -7,7 +7,7 @@ import { el, openDialog, toast } from "./dom.js";
 import { icon } from "./icons.js";
 import { renderDocument } from "./report/document.js";
 import { appendStep, renderChatPanel, updateChat } from "./report/chat.js";
-import { exportDocx, exportHtml, printPdf } from "./report/export.js";
+import { exportDocx, exportHtml, exportPdf } from "./report/export.js";
 import * as api from "./report/api.js";
 
 const state = {
@@ -85,7 +85,7 @@ const ctx = {
   },
   exportHtml,
   exportDocx,
-  printPdf,
+  exportPdf,
 };
 
 function run(action, savedText) {
@@ -284,7 +284,7 @@ function openExportDialog() {
     const actions = el("div", { class: "dialog-actions" });
     for (const [label, action] of [
       ["HTML", exportHtml],
-      ["PDF (print)", printPdf],
+      ["PDF", exportPdf],
       ["DOCX", exportDocx],
     ]) {
       actions.append(

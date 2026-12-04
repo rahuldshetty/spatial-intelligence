@@ -36,11 +36,7 @@ export async function exportDocx(ctx) {
   download("/api/reports/" + encodeURIComponent(api.id()) + "/export.docx");
 }
 
-export async function printPdf(ctx) {
-  const url =
-    "/api/reports/" + encodeURIComponent(api.id()) + "/export.html?print=1";
-  const opened = window.open("about:blank", "_blank");
+export async function exportPdf(ctx) {
   await ensureSnapshots(ctx);
-  if (opened) opened.location = url;
-  else window.open(url, "_blank");
+  download("/api/reports/" + encodeURIComponent(api.id()) + "/export.pdf");
 }

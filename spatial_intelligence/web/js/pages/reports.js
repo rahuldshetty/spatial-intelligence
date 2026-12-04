@@ -155,7 +155,6 @@ function askDelete(report) {
 function newReportDialog() {
   let titleInput;
   let briefInput;
-  let templateInput;
   let seedInput;
   openDialog((dialog) => {
     dialog.append(
@@ -176,24 +175,10 @@ function newReportDialog() {
       placeholder: "What should this report cover?",
       "aria-label": "Report brief",
     });
-    templateInput = el("select", { "aria-label": "Template" });
-    for (const [value, label] of [
-      ["blank", "Blank"],
-      ["impact", "Impact assessment"],
-      ["comparison", "Site comparison"],
-      ["profile", "Data profile"],
-    ]) {
-      templateInput.append(el("option", { value, text: label }));
-    }
     const seedLabel = el("label", { class: "report-check" });
     seedInput = el("input", { type: "checkbox" });
     seedLabel.append(seedInput, el("span", { text: "Start from the current notebook map" }));
-    form.append(
-      field("Title", titleInput),
-      field("Brief", briefInput),
-      field("Template", templateInput),
-      seedLabel
-    );
+    form.append(field("Title", titleInput), field("Brief", briefInput), seedLabel);
     dialog.append(form);
     const actions = el("div", { class: "dialog-actions" });
     actions.append(
@@ -216,7 +201,6 @@ function newReportDialog() {
           run(async () => {
             const report = await createReport(title, {
               brief: briefInput.value,
-              template: templateInput.value,
               seed_map: seedInput.checked,
             });
             dialog.closest("#overlay").remove();

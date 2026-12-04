@@ -1,4 +1,4 @@
-/* One live GeoLibre iframe per report map block, with snapshot capture. */
+/* Static report map preview, rendered from a hidden GeoLibre iframe. */
 
 import { el, toast } from "../dom.js";
 import { icon } from "../icons.js";
@@ -120,7 +120,7 @@ export function createMapBlock(block, ctx) {
       })
     );
   } else {
-    poster.append(el("span", { class: "report-map-placeholder", text: "Live map" }));
+    poster.append(el("span", { class: "report-map-placeholder", text: "Rendering map preview…" }));
   }
   const status = el("div", { class: "report-map-status" });
   const stage = el("div", { class: "report-map-stage" });
@@ -130,7 +130,6 @@ export function createMapBlock(block, ctx) {
   let iframe = null;
   let frame = null;
   let loading = null;
-  let loadedProject = false;
 
   function setStatus(text, kind = "") {
     status.textContent = text || "";
@@ -144,7 +143,7 @@ export function createMapBlock(block, ctx) {
       return Promise.reject(new Error("Live map unavailable"));
     }
     loading = (async () => {
-      setStatus("Loading live map…");
+      setStatus("Rendering map preview…");
       const url = new URL(ctx.mapAppUrl);
       iframe = el("iframe", {
         allow: "fullscreen",
@@ -161,16 +160,11 @@ export function createMapBlock(block, ctx) {
       iframe.addEventListener("load", () => {
         frames.set(iframe.contentWindow, frame);
       });
+      iframe.className = "report-map-live";
       stage.append(iframe);
       const project = await api.getMapProject(block.map_id);
       await loadProject(frame, styledProject(project, block.view));
-      loadedProject = true;
       setStatus("");
-      poster.style.display = "none";
-      const revision = Number(artifact.revision) || 0;
-      if (!block.snapshot || Number(block.snapshot_revision || 0) < revision) {
-        window.setTimeout(() => capture().catch(() => {}), 400);
-      }
     })().catch((error) => {
       loading = null;
       setStatus(error.message || String(error), "error");
@@ -179,40 +173,27 @@ export function createMapBlock(block, ctx) {
     return loading;
   }
 
-  async function capture() {
+  async function capture(force = false) {
+    const revision = Number(artifact.revision) || 0;
+    if (
+      !force &&
+      block.snapshot &&
+      Number(block.snapshot_revision || 0) >= revision
+    ) {
+      return { image: null, view: block.view };
+    }
+    if (!artifact) throw new Error("map artifact not found");
     await load();
     const [image, view] = await Promise.all([
       rpc(frame, "toImage", {}),
       rpc(frame, "getView", {}),
     ]);
-    const revision = Number(artifact.revision) || 0;
     await api.saveSnapshot(block.id, image, view, revision, block.side);
     if (image) {
       poster.replaceChildren(el("img", { src: image, alt: block.caption || "" }));
-      poster.style.display = "";
     }
-    setStatus("Snapshot saved", "ok");
+    setStatus("Preview updated", "ok");
     return { image, view };
-  }
-
-  async function saveView() {
-    await load();
-    const view = await rpc(frame, "getView", {});
-    if (block.side) {
-      await ctx.updateBlock(block.id, {
-        [block.side]: { ...(block.sideItem || {}), view },
-      });
-    } else {
-      await ctx.updateBlock(block.id, { view });
-    }
-    setStatus("View saved", "ok");
-  }
-
-  async function saveProject() {
-    await load();
-    if (!frame.project) frame.project = await api.getMapProject(block.map_id);
-    await api.saveMapProject(block.map_id, frame.project);
-    setStatus("Map saved", "ok");
   }
 
   const actions = el("div", { class: "report-map-actions" });
@@ -229,27 +210,16 @@ export function createMapBlock(block, ctx) {
     });
     actions.append(button);
   };
-  add("layers", "Interact with live map", load);
-  add("file-image", "Update snapshot", capture);
-  add("eye", "Save current view", saveView);
-  add("save", "Save map changes", saveProject);
+  add("file-image", "Refresh map preview", () => capture(true));
   wrap.append(actions, status);
   if (block.caption) wrap.append(el("div", { class: "report-map-caption", text: block.caption }));
 
-  if (!block.snapshot) load().catch(() => {});
-  else if (typeof IntersectionObserver === "function") {
-    const observer = new IntersectionObserver(
-      (entries) => {
-        if (entries.some((entry) => entry.isIntersecting)) {
-          observer.disconnect();
-          load().catch(() => {});
-        }
-      },
-      { rootMargin: "240px" }
-    );
-    observer.observe(wrap);
-  } else {
-    load().catch(() => {});
+  const stale = () => {
+    const revision = Number(artifact?.revision) || 0;
+    return !block.snapshot || Number(block.snapshot_revision || 0) < revision;
+  };
+  if (stale()) {
+    capture().catch((error) => setStatus(error.message || String(error), "error"));
   }
 
   ctx.registerMap({ block, capture, load });

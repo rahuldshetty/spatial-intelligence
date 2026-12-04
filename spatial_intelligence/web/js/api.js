@@ -280,7 +280,6 @@ export function createReport(title, options = {}) {
   return request("POST", "/api/reports", {
     title,
     brief: options.brief || "",
-    template: options.template || "blank",
     source_cells: options.source_cells || [],
     seed_map: Boolean(options.seed_map),
   });

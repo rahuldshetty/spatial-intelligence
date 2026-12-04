@@ -7,7 +7,7 @@ from fastapi.responses import FileResponse, Response
 from pydantic import BaseModel, ConfigDict, Field
 
 from ...contracts.errors import ToolInputError
-from ...reports.export import missing_snapshots, render_docx, render_html
+from ...reports.export import missing_snapshots, render_docx, render_html, render_pdf
 from ..assets import WEB_DIR
 from ..deps import app_state
 
@@ -17,7 +17,6 @@ router = APIRouter(tags=["reports"])
 class NewReport(BaseModel):
     title: str
     brief: str = ""
-    template: str = "blank"
     source_cells: list[str] = Field(default_factory=list)
     seed_map: bool = False
 
@@ -104,7 +103,6 @@ def create_report(body: NewReport) -> dict:
     return app_state().report_create(
         body.title,
         brief=body.brief,
-        template=body.template,
         source_cells=body.source_cells,
         seed_map=body.seed_map,
     )
@@ -245,6 +243,26 @@ def export_html(report_id: str, print: int = 0) -> Response:
         html,
         media_type="text/html; charset=utf-8",
         headers={"Content-Disposition": f'{disposition}; filename="{filename}"'},
+    )
+
+
+@router.get("/api/reports/{report_id}/export.pdf")
+def export_pdf(report_id: str) -> Response:
+    state = app_state()
+    report = state.reports.get(report_id)
+    workspace = state.workspaces.workspace
+    if workspace is None:
+        raise ToolInputError("no workspace open")
+    missing = missing_snapshots(report)
+    if missing:
+        raise ToolInputError(
+            "render the report maps before exporting: " + ", ".join(missing)
+        )
+    payload = render_pdf(report, workspace.root)
+    return Response(
+        payload,
+        media_type="application/pdf",
+        headers={"Content-Disposition": f'attachment; filename="{report_id}.pdf"'},
     )
 
 

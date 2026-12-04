@@ -134,7 +134,9 @@ body {
 
 #report-chat-log {
   flex: 1;
-  overflow: auto;
+  min-width: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
   padding: 14px;
   display: flex;
   flex-direction: column;
@@ -166,9 +168,11 @@ body {
 }
 
 .report-turn {
+  min-width: 0;
   border-radius: var(--radius);
   font-size: 12.5px;
   line-height: 1.5;
+  overflow-wrap: anywhere;
 }
 
 .report-turn.user {
@@ -224,6 +228,78 @@ body {
 
 .report-answer p {
   margin: 0 0 7px;
+}
+
+.report-actions-button {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin: 2px 0 4px;
+  padding: 3px 7px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  color: var(--text-2);
+  font-size: 10.5px;
+}
+
+.report-actions-button:hover {
+  color: var(--text);
+  background: var(--surface-3);
+}
+
+.report-current-action {
+  color: var(--text-3);
+  font-size: 10.5px;
+  margin-bottom: 4px;
+}
+
+#dialog.report-actions-dialog {
+  width: min(760px, 92vw);
+}
+
+.report-actions-list {
+  max-height: 60vh;
+  overflow: auto;
+  display: grid;
+  gap: 4px;
+}
+
+.report-action-details {
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface-2);
+}
+
+.report-action-details summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 9px;
+  cursor: pointer;
+}
+
+.report-action-name {
+  font-family: var(--font-mono);
+  font-size: 11px;
+}
+
+.report-action-status {
+  color: var(--text-3);
+  font-size: 10px;
+}
+
+.report-action-body {
+  padding: 0 9px 9px;
+}
+
+.report-action-body pre,
+.report-steps pre {
+  max-width: 100%;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 
 .report-steps {
@@ -335,33 +411,38 @@ body {
 
 .report-map-stage {
   position: relative;
-  height: 380px;
+  min-height: 240px;
+  background: var(--surface-3);
 }
 
 .report-map-stage img {
   width: 100%;
-  height: 100%;
-  object-fit: cover;
+  height: auto;
+  object-fit: contain;
   display: block;
 }
 
-.report-map-stage iframe {
+.report-map-live {
+  position: absolute;
+  inset: 0;
   width: 100%;
   height: 100%;
   border: 0;
-  display: block;
-  background: #e9edf4;
+  visibility: hidden;
+  opacity: 0;
+  pointer-events: none;
 }
 
 .report-map-poster {
-  position: absolute;
-  inset: 0;
+  position: relative;
+  min-height: 240px;
 }
 
 .report-map-placeholder {
   display: flex;
   align-items: center;
   justify-content: center;
+  min-height: 240px;
   height: 100%;
   color: var(--text-3);
   font-size: 12px;

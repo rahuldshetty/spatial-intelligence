@@ -145,18 +145,27 @@ def _block(root: Path, block: dict) -> str:
     return ""
 
 
+def _snapshot_current(report: dict, item: dict) -> bool:
+    maps = {artifact.get("id"): artifact for artifact in report.get("maps") or []}
+    artifact = maps.get(item.get("map_id"))
+    if artifact is None:
+        return False
+    revision = int(artifact.get("revision") or 0)
+    return bool(item.get("snapshot")) and int(item.get("snapshot_revision") or 0) >= revision
+
+
 def missing_snapshots(report: dict) -> list[str]:
-    """Return map blocks whose static preview has not been captured."""
+    """Return map blocks whose static preview is missing or stale."""
     missing = []
     for section in report.get("sections") or []:
         for block in section.get("blocks") or []:
             if block.get("type") == "map":
-                if not block.get("snapshot"):
+                if not _snapshot_current(report, block):
                     missing.append(block.get("id") or "map")
             elif block.get("type") == "comparison":
                 for side in ("left", "right"):
                     item = block.get(side) or {}
-                    if item.get("map_id") and not item.get("snapshot"):
+                    if item.get("map_id") and not _snapshot_current(report, item):
                         missing.append(f"{block.get('id') or 'comparison'}:{side}")
     return missing
 
@@ -280,3 +289,268 @@ def render_docx(report: dict, workspace_root: Path) -> bytes:
     buffer = io.BytesIO()
     document.save(buffer)
     return buffer.getvalue()
+
+
+def _pdf_inline(value) -> str:
+    import re
+    from xml.sax.saxutils import escape
+
+    text = escape(str(value if value is not None else ""))
+    text = re.sub(r"\*\*(.+?)\*\*", r"<b>\1</b>", text)
+    text = re.sub(r"(?<!\*)\*([^*]+?)\*(?!\*)", r"<i>\1</i>", text)
+    text = re.sub(r"`([^`]+)`", r"<font name='Courier'>\1</font>", text)
+    return text
+
+
+def _pdf_markdown(story, text: str, styles) -> None:
+    from reportlab.platypus import Paragraph, Spacer
+
+    paragraph = []
+    def flush():
+        if paragraph:
+            story.append(Paragraph(" ".join(paragraph), styles["Body"]))
+            story.append(Spacer(1, 5))
+            paragraph.clear()
+
+    for raw in str(text or "").splitlines():
+        line = raw.strip()
+        if not line:
+            flush()
+            continue
+        if line.startswith("#"):
+            flush()
+            level = min(3, len(line) - len(line.lstrip("#")))
+            story.append(Paragraph(_pdf_inline(line.lstrip("#").strip()), styles[f"H{level}"]))
+        elif line.startswith(("- ", "* ")):
+            flush()
+            story.append(Paragraph(_pdf_inline(line[2:]), styles["Body"], bulletText="•"))
+        elif line.startswith(">"):
+            flush()
+            story.append(Paragraph(_pdf_inline(line[1:].strip()), styles["Quote"]))
+        else:
+            paragraph.append(line)
+    flush()
+
+
+def _pdf_image(path: Path, max_width: float = 470, max_height: float = 310):
+    from PIL import Image as PILImage
+    from reportlab.platypus import Image as PDFImage
+
+    with PILImage.open(path) as image:
+        width, height = image.size
+    scale = min(max_width / width, max_height / height, 1.0)
+    return PDFImage(str(path), width=width * scale, height=height * scale)
+
+
+def render_pdf(report: dict, workspace_root: Path) -> bytes:
+    """Return a compact A4 PDF built from the same typed blocks as HTML/DOCX."""
+    from reportlab.lib import colors
+    from reportlab.lib.pagesizes import A4
+    from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
+    from reportlab.lib.units import mm
+    from reportlab.platypus import (
+        HRFlowable,
+        PageBreak,
+        Paragraph,
+        SimpleDocTemplate,
+        Spacer,
+        Table,
+        TableStyle,
+    )
+
+    buffer = io.BytesIO()
+    base = getSampleStyleSheet()
+    styles = {
+        "Title": ParagraphStyle(
+            "ReportTitle", parent=base["Title"], fontSize=24, leading=28, spaceAfter=10
+        ),
+        "Subtitle": ParagraphStyle(
+            "ReportSubtitle", parent=base["Normal"], fontSize=12, leading=16,
+            textColor=colors.HexColor("#5c6677"), spaceAfter=10,
+        ),
+        "H1": ParagraphStyle(
+            "ReportH1", parent=base["Heading1"], fontSize=16, leading=20, spaceBefore=4,
+            spaceAfter=8, textColor=colors.HexColor("#172033"),
+        ),
+        "H2": ParagraphStyle(
+            "ReportH2", parent=base["Heading2"], fontSize=12, leading=15, spaceBefore=4,
+            spaceAfter=5, textColor=colors.HexColor("#172033"),
+        ),
+        "H3": ParagraphStyle(
+            "ReportH3", parent=base["Heading3"], fontSize=10.5, leading=13,
+            spaceAfter=4, textColor=colors.HexColor("#172033"),
+        ),
+        "Body": ParagraphStyle(
+            "ReportBody", parent=base["BodyText"], fontSize=9.2, leading=12.5,
+            spaceAfter=5,
+        ),
+        "Quote": ParagraphStyle(
+            "ReportQuote", parent=base["BodyText"], fontSize=9, leading=12,
+            leftIndent=12, textColor=colors.HexColor("#5c6677"),
+        ),
+        "Caption": ParagraphStyle(
+            "ReportCaption", parent=base["BodyText"], fontSize=7.8, leading=10,
+            textColor=colors.HexColor("#7a8494"), spaceBefore=2, spaceAfter=8,
+        ),
+        "KpiValue": ParagraphStyle(
+            "ReportKpi", parent=base["Heading2"], fontSize=16, leading=19,
+            textColor=colors.HexColor("#172033"),
+        ),
+    }
+
+    title = report.get("title") or "Report"
+    author = report.get("author") or "Spatial Intelligence"
+
+    def on_page(canvas, doc):
+        canvas.saveState()
+        canvas.setFont("Helvetica", 7)
+        canvas.setFillColor(colors.HexColor("#8b94a4"))
+        canvas.drawString(18 * mm, 12 * mm, title)
+        canvas.drawRightString(A4[0] - 18 * mm, 12 * mm, str(doc.page))
+        canvas.restoreState()
+
+    document = SimpleDocTemplate(
+        buffer,
+        pagesize=A4,
+        rightMargin=18 * mm,
+        leftMargin=18 * mm,
+        topMargin=18 * mm,
+        bottomMargin=20 * mm,
+        title=title,
+        author=author,
+    )
+    story = [Paragraph(_pdf_inline(title), styles["Title"])]
+    if report.get("subtitle"):
+        story.append(Paragraph(_pdf_inline(report["subtitle"]), styles["Subtitle"]))
+    if report.get("abstract"):
+        story.append(Paragraph(_pdf_inline(report["abstract"]), styles["Body"]))
+    story.append(Spacer(1, 8))
+
+    for section in report.get("sections") or []:
+        story.append(PageBreak())
+        story.append(Paragraph(_pdf_inline(section.get("title") or "Section"), styles["H1"]))
+        if section.get("description"):
+            story.append(Paragraph(_pdf_inline(section["description"]), styles["Body"]))
+        for block in section.get("blocks") or []:
+            kind = block.get("type")
+            if kind == "markdown":
+                _pdf_markdown(story, block.get("text"), styles)
+            elif kind == "kpis":
+                rows = []
+                for item in block.get("items") or []:
+                    value = _pdf_inline(
+                        f"{item.get('value', '')}{item.get('unit', '')}"
+                    )
+                    rows.append(
+                        [
+                            Paragraph(value, styles["KpiValue"]),
+                            Paragraph(_pdf_inline(item.get("label")), styles["Body"]),
+                        ]
+                    )
+                if rows:
+                    table = Table(
+                        rows,
+                        colWidths=[doc_width(document) * 0.28, doc_width(document) * 0.72],
+                    )
+                    table.setStyle(
+                        TableStyle(
+                            [
+                                ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+                                ("BOTTOMPADDING", (0, 0), (-1, -1), 4),
+                            ]
+                        )
+                    )
+                    story.append(table)
+                    story.append(Spacer(1, 6))
+            elif kind == "table":
+                columns = block.get("columns") or []
+                rows = block.get("rows") or []
+                data = [
+                    [Paragraph(_pdf_inline(cell), styles["Body"]) for cell in columns]
+                ] + [
+                    [Paragraph(_pdf_inline(cell), styles["Body"]) for cell in row]
+                    for row in rows
+                ]
+                if data:
+                    table = Table(data, repeatRows=1, colWidths=None)
+                    table.setStyle(
+                        TableStyle(
+                            [
+                                ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#eef0f4")),
+                                ("GRID", (0, 0), (-1, -1), 0.4, colors.HexColor("#dde2ea")),
+                                ("VALIGN", (0, 0), (-1, -1), "TOP"),
+                                ("LEFTPADDING", (0, 0), (-1, -1), 3),
+                                ("RIGHTPADDING", (0, 0), (-1, -1), 3),
+                                ("TOPPADDING", (0, 0), (-1, -1), 2),
+                                ("BOTTOMPADDING", (0, 0), (-1, -1), 2),
+                            ]
+                        )
+                    )
+                    story.append(table)
+                    story.append(Spacer(1, 5))
+                if block.get("caption"):
+                    story.append(Paragraph(_pdf_inline(block["caption"]), styles["Caption"]))
+            elif kind == "callout":
+                content = [
+                    Paragraph(_pdf_inline(block.get("title")), styles["H3"]),
+                    Paragraph(_pdf_inline(block.get("text")), styles["Body"]),
+                ]
+                table = Table([[content]], colWidths=[doc_width(document)])
+                table.setStyle(
+                    TableStyle(
+                        [
+                            ("BACKGROUND", (0, 0), (-1, -1), colors.HexColor("#f4f6fb")),
+                            ("BOX", (0, 0), (-1, -1), 0.5, colors.HexColor("#dde2ea")),
+                            ("LEFTPADDING", (0, 0), (-1, -1), 7),
+                            ("RIGHTPADDING", (0, 0), (-1, -1), 7),
+                        ]
+                    )
+                )
+                story.append(table)
+                story.append(Spacer(1, 6))
+            elif kind in {"image", "map"}:
+                path = _asset(workspace_root, block.get("snapshot") or block.get("src"))
+                if path is not None:
+                    try:
+                        story.append(_pdf_image(path))
+                    except Exception:
+                        pass
+                if block.get("caption"):
+                    story.append(Paragraph(_pdf_inline(block["caption"]), styles["Caption"]))
+            elif kind == "comparison":
+                cells = []
+                for side in ("left", "right"):
+                    item = block.get(side) or {}
+                    path = _asset(workspace_root, item.get("snapshot") or item.get("src"))
+                    content = []
+                    if path is not None:
+                        try:
+                            content.append(_pdf_image(path, max_width=220, max_height=180))
+                        except Exception:
+                            pass
+                    content.append(Paragraph(_pdf_inline(item.get("label")), styles["Caption"]))
+                    cells.append(content)
+                if cells:
+                    table = Table([[cells[0], cells[1]]], colWidths=[doc_width(document) / 2] * 2)
+                    table.setStyle(TableStyle([("VALIGN", (0, 0), (-1, -1), "TOP")]))
+                    story.append(table)
+                if block.get("caption"):
+                    story.append(Paragraph(_pdf_inline(block["caption"]), styles["Caption"]))
+            elif kind == "divider":
+                story.append(HRFlowable(width="100%", color=colors.HexColor("#dde2ea")))
+                story.append(Spacer(1, 4))
+
+    story.append(Spacer(1, 12))
+    story.append(
+        Paragraph(
+            _pdf_inline(f"{author} · {report.get('updated_at', '')}"),
+            styles["Caption"],
+        )
+    )
+    document.build(story, onFirstPage=on_page, onLaterPages=on_page)
+    return buffer.getvalue()
+
+
+def doc_width(document) -> float:
+    """Usable content width in points."""
+    return document.width

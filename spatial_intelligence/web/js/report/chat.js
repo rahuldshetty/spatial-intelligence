@@ -1,6 +1,6 @@
 /* Report chat: turns, streamed agent steps, and the composer. */
 
-import { codeBlock, el, prettyValue } from "../dom.js";
+import { codeBlock, el, openDialog, prettyValue } from "../dom.js";
 import { icon } from "../icons.js";
 import { renderMarkdown } from "../components/markdown.js";
 
@@ -62,8 +62,29 @@ export function renderTurn(turn, ctx) {
     el("span", { class: "report-turn-status status-" + status, text: status })
   );
   wrap.append(head);
-  const steps = (turn.steps || []).filter((step) => step.type !== "usage");
-  if (steps.length) wrap.append(renderSteps(steps));
+  const actions = actionRows(turn.steps || []);
+  if (actions.length) {
+    const actionButton = el("button", {
+      class: "report-actions-button",
+      type: "button",
+      title: "Open agent actions",
+    });
+    actionButton.append(
+      icon("list-todo", { size: 12 }),
+      el("span", { text: "Actions · " + actions.length })
+    );
+    actionButton.addEventListener("click", () => openActions(turn));
+    wrap.append(actionButton);
+  }
+  if (status === "running" && actions.length) {
+    const last = actions[actions.length - 1];
+    wrap.append(
+      el("div", {
+        class: "report-current-action",
+        text: last.result ? "Running report step…" : "Running " + last.name + "…",
+      })
+    );
+  }
   if (turn.error) {
     wrap.append(el("div", { class: "report-chat-error", text: turn.error }));
   }
@@ -82,37 +103,64 @@ export function renderTurn(turn, ctx) {
   return wrap;
 }
 
-function renderSteps(steps) {
-  const box = el("div", { class: "report-steps" });
+function actionRows(steps) {
+  const rows = [];
+  const byId = new Map();
   for (const step of steps) {
-    if (step.type === "text_delta") continue;
-    if (step.type === "tool_call" || step.type === "tool_result") {
-      const details = el("details", { class: "report-step" });
+    if (step.type === "tool_call") {
+      const row = {
+        id: step.tool_call_id || step.name + ":" + rows.length,
+        name: step.name || "tool",
+        args: step.args,
+        result: null,
+      };
+      rows.push(row);
+      byId.set(row.id, row);
+    } else if (step.type === "tool_result") {
+      const row = byId.get(step.tool_call_id);
+      if (row) row.result = step.content;
+    }
+  }
+  return rows;
+}
+
+function openActions(turn) {
+  const rows = actionRows(turn.steps || []);
+  openDialog((dialog) => {
+    dialog.classList.add("report-actions-dialog");
+    dialog.append(
+      el("h2", { text: "Agent actions" }),
+      el("p", {
+        class: "dialog-note",
+        text: rows.length + " tool calls in this response.",
+      })
+    );
+    const list = el("div", { class: "report-actions-list" });
+    for (const row of rows) {
+      const details = el("details", { class: "report-action-details" });
       const summary = el("summary", {});
-      const name = step.name || "tool";
       summary.append(
-        el("span", { class: "report-step-name", text: name }),
+        el("span", { class: "report-action-name", text: row.name }),
         el("span", {
-          class: "report-step-kind",
-          text: step.type === "tool_call" ? "call" : "result",
+          class: "report-action-status",
+          text: row.result == null ? "pending" : "done",
         })
       );
       details.append(summary);
-      const value = step.type === "tool_call" ? step.args : step.content;
-      details.append(el("div", { class: "report-step-body" }, [codeBlock(prettyValue(value))]));
-      box.append(details);
-    } else if (step.type === "plan" && Array.isArray(step.items)) {
-      const plan = el("ol", { class: "report-plan" });
-      for (const item of step.items) {
-        plan.append(el("li", { text: item.text || item.description || item.id || "" }));
+      const body = el("div", { class: "report-action-body" });
+      body.append(el("div", { class: "trace-io-label", text: "Input" }));
+      body.append(codeBlock(prettyValue(row.args)));
+      if (row.result != null) {
+        body.append(el("div", { class: "trace-io-label", text: "Output" }));
+        body.append(codeBlock(prettyValue(row.result)));
       }
-      box.append(plan);
-    } else if (step.type === "recall") {
-      box.append(el("div", { class: "report-step-note", text: "Searched earlier analysis" }));
+      details.append(body);
+      list.append(details);
     }
-  }
-  return box;
+    dialog.append(list);
+  });
 }
+
 
 export function appendStep(chat, turnId, step, ctx) {
   const turn = (chat.turns || []).find((item) => item.id === turnId);

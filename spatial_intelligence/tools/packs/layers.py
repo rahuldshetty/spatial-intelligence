@@ -16,6 +16,7 @@ from ...contracts.effects import Effect
 from ...contracts.errors import ToolInputError
 from ...contracts.services import MAP_BRIDGE_SERVICE
 from ...geo import raster
+from ...geo.temporal_scan import scan_temporal
 from ...map import bridge
 from ...map import layers as layerops
 from ..runtime import ToolRuntime
@@ -322,6 +323,112 @@ class LayersPack:
             )
         self._rt.record_artifact(converted)
         return self._rt.workspace.relative(converted)
+
+    @tool()
+    def add_temporal_layer(
+        self,
+        data: str | None = None,
+        name: str = "Temporal layer",
+        time_property: str = "timestamp",
+        style: dict[str, Any] | None = None,
+        window_before: int = 0,
+        window_after: int = 1,
+        cumulative: bool = False,
+        granularity: str | None = None,
+        speed: int = 1000,
+        loop: bool = True,
+        autoplay: bool = False,
+        path: str | None = None,
+    ) -> dict:
+        """Add a GeoJSON layer and animate it with GeoLibre's Time Slider.
+
+        Every feature needs the same timestamp property (default ``timestamp``),
+        using one form: ISO date, ISO datetime in UTC, epoch milliseconds, epoch
+        seconds, or a four-digit year. ``window_before``/``window_after`` are
+        slider steps shown around the current date; ``cumulative=True`` keeps
+        earlier features visible as a trail. ``granularity`` is hour, day, month,
+        or year and defaults to the time span. Use ``add_temporal_rasters`` for
+        per-date rasters.
+        """
+        result = layerops.add_temporal_layer(
+            self._rt.workspace,
+            self._map,
+            _source(data, path),
+            name,
+            time_property=time_property,
+            style=style,
+            window_before=window_before,
+            window_after=window_after,
+            cumulative=cumulative,
+            granularity=granularity,
+            speed=speed,
+            loop=loop,
+            autoplay=autoplay,
+        )
+        self._mutated()
+        return result
+
+    @tool()
+    def add_temporal_rasters(
+        self,
+        entries: list[dict[str, Any]],
+        name: str = "Time series",
+        bands: list[int] | None = None,
+        colormap: str | None = None,
+        rescale: list[float] | None = None,
+        granularity: str | None = None,
+        speed: int = 1000,
+        loop: bool = True,
+        autoplay: bool = False,
+    ) -> dict:
+        """Add one raster layer per timestamp and animate the scene series.
+
+        Pass entries like ``[{"path": "data/scene_1.tif", "timestamp":
+        "2026-01-01"}, {"path": "data/scene_2.tif", "timestamp": "2026-01-06"}]``.
+        ``start`` or ``datetime`` is accepted instead of ``timestamp``; ``end`` is
+        optional. Each raster gets ``metadata.timeSpan`` and the Time Slider
+        shows the layer covering the current date. Pass the same ``colormap`` and
+        ``rescale`` for every frame so colors stay comparable across dates.
+        """
+        result = layerops.add_temporal_rasters(
+            self._rt.workspace,
+            self._map,
+            entries,
+            name=name,
+            bands=bands,
+            colormap=colormap,
+            rescale=rescale,
+            granularity=granularity,
+            speed=speed,
+            loop=loop,
+            autoplay=autoplay,
+            file_url=self._rt.file_url,
+        )
+        self._mutated()
+        return result
+
+    @tool(effects=frozenset({Effect.READ}))
+    def temporal_inventory(self, subdir: str = "", pattern: str = "*") -> dict:
+        """List dated rasters, STAC Items, and timestamped vector layers.
+
+        Call this before building a Time Slider: rasters report the date found in
+        their filename, STAC Item JSON reports its datetime and assets, and vector
+        layers report columns whose values parse as timestamps with their
+        coverage, value kind, and range. Nothing is added to the map.
+        """
+        return scan_temporal(self._rt.workspace, subdir, pattern)
+
+    @tool()
+    def clear_timeline(self) -> dict:
+        """Remove GeoLibre's Time Slider and unbind temporal layers.
+
+        Deactivates the Time Slider and removes ``timeSpan``/``timeBinding``
+        metadata from every layer, leaving the layers themselves on the map.
+        Use ``remove_layer`` or ``clear_layers`` to delete layers.
+        """
+        result = layerops.clear_timeline(self._rt.workspace, self._map)
+        self._mutated()
+        return result
 
     @tool()
     def add_tile_layer(self, url: str, name: str, attribution: str | None = None) -> str:

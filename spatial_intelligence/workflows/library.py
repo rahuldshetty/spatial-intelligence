@@ -50,6 +50,25 @@ under results/ and report their paths.
 Analysis goal: {notes}
 """
 
+TEMPORAL_PROMPT = """\
+Map and analyze the dated data in this workspace with GeoLibre's Time Slider.
+
+Area of interest: {aoi}
+Analysis goal: {notes}
+
+Call temporal_inventory first. Do not guess dates the inventory did not return.
+Write a short plan naming each raster and its date and each vector layer with its
+timestamp column, then apply:
+- Rasters: add_temporal_rasters with one entry per dated raster, using the same
+  colormap and rescale for every frame.
+- Vectors: add_temporal_layer with the timestamp property; use cumulative=true
+  for a trail when the user wants accumulated observations.
+- Change over time: spectral_index on each date, threshold the index, polygonize
+  the mask, then bind the dated polygons with add_temporal_layer.
+Verify with describe_map and fit_bounds. Report the dates, output paths, and any
+layer that could not be bound.
+"""
+
 CHANGE_PROMPT = """\
 Measure what changed over the area of interest and show it on the map.
 
@@ -295,6 +314,23 @@ WORKFLOWS: tuple[WorkflowSpec, ...] = (
             "add_data",
             "clip",
             "add_geojson",
+            "fit_bounds",
+        ),
+    ),
+    WorkflowSpec(
+        id="temporal-map",
+        label="Temporal map",
+        summary="Bind dated rasters and timestamped vectors to one Time Slider.",
+        params=(AOI_FIELD, NOTES_FIELD),
+        prompt=TEMPORAL_PROMPT,
+        requires=(
+            "temporal_inventory",
+            "add_temporal_rasters",
+            "add_temporal_layer",
+            "spectral_index",
+            "threshold",
+            "polygonize",
+            "describe_map",
             "fit_bounds",
         ),
     ),

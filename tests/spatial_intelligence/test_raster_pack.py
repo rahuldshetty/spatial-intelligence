@@ -402,6 +402,23 @@ class RasterAnalysisTests(RasterTestCase):
         self.assertTrue(np.ma.getmaskarray(values)[0, 0])
         self.assertEqual(int(np.ma.getmaskarray(values).sum()), 1)
 
+    def test_threshold_masks_a_range_and_marks_outside_as_nodata(self):
+        self.write_grid(
+            "data/index.tif",
+            np.array([[-1.0, 0.0], [1.0, 2.0]], dtype="float32"),
+        )
+
+        written = raster.threshold(
+            self.workspace, "data/index.tif", "results/water.tif", min_value=0.0
+        )
+        values, ds = self.read_band("results/water.tif")
+
+        self.assertEqual(self.workspace.relative(written), "results/water.tif")
+        self.assertEqual(ds.dtypes[0], "uint8")
+        self.assertEqual(ds.nodata, 0)
+        self.assertEqual(int(np.ma.getmaskarray(values).sum()), 1)
+        self.assertEqual(values.compressed().tolist(), [1, 1, 1])
+
     def test_zonal_stats_summarizes_each_zone(self):
         values = np.full((4, 4), 4.0, dtype="float32")
         self.write_grid("data/constant.tif", values, crs="EPSG:4326", pixel=0.25)
@@ -1121,6 +1138,7 @@ class RasterPackTests(RasterTestCase):
                 "sample_point",
                 "slope",
                 "spectral_index",
+                "threshold",
                 "to_cog",
                 "zonal_stats",
             ],

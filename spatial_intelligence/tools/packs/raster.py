@@ -207,6 +207,37 @@ class RasterPack:
         return self._rt.record_artifact(written)
 
     @tool()
+    def threshold(
+        self,
+        path: str,
+        out: str,
+        min_value: float | None = None,
+        max_value: float | None = None,
+        band: int = 1,
+        inside: int = 1,
+        outside: int | None = None,
+    ) -> str:
+        """Write a uint8 mask for pixels inside an inclusive value range.
+
+        Example: NDWI >= 0 selects water. ``min_value`` and ``max_value`` are
+        inclusive; omit one for an open interval. With the default
+        ``outside=None`` the outside pixels are nodata, so ``polygonize`` on the
+        result returns only the inside regions. Set ``outside=0`` when both
+        classes are needed.
+        """
+        written = raster.threshold(
+            self._rt.workspace,
+            path,
+            out,
+            min_value=min_value,
+            max_value=max_value,
+            band=band,
+            inside=inside,
+            outside=outside,
+        )
+        return self._rt.record_artifact(written)
+
+    @tool()
     def zonal_stats(
         self,
         path: str,

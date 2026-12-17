@@ -60,6 +60,28 @@ CAPABILITIES: tuple[Capability, ...] = (
         ),
     ),
     Capability(
+        id="map.timeline",
+        title="Time Slider and temporal layers",
+        summary=(
+            "Find dated rasters and timestamped vector layers, bind them to "
+            "GeoLibre's Time Slider, and animate change over time."
+        ),
+        keywords=(
+            "timeline", "time slider", "temporal", "time series", "timeseries",
+            "date", "dates", "animate", "animation", "over time", "monitor",
+            "change", "rain", "rainfall", "precipitation", "ndvi", "imagery",
+            "raster", "vector", "timestamp", "remove timeline", "clear timeline",
+        ),
+        implementation="backend + GeoLibre Time Slider plugin",
+        geolibre_plugins=("Time Slider",),
+        tools=(
+            "temporal_inventory",
+            "add_temporal_rasters",
+            "add_temporal_layer",
+            "clear_timeline",
+        ),
+    ),
+    Capability(
         id="map.aoi",
         title="User-drawn AOIs",
         summary=(
@@ -112,6 +134,7 @@ CAPABILITIES: tuple[Capability, ...] = (
             "band_math",
             "to_cog",
             "spectral_index",
+            "threshold",
             "zonal_stats",
             "hillshade",
             "slope",

@@ -669,6 +669,58 @@ def polygonize(
     return _write_vector(workspace, out, frame)
 
 
+def threshold(
+    workspace: Workspace,
+    path: str,
+    out: str,
+    *,
+    min_value: float | None = None,
+    max_value: float | None = None,
+    band: int = 1,
+    inside: int = 1,
+    outside: int | None = None,
+) -> Path:
+    """Write a uint8 mask for pixels inside an inclusive value range.
+
+    With the default ``outside=None`` the outside pixels are nodata, so
+    :func:`polygonize` returns only the inside regions.
+    """
+    if min_value is None and max_value is None:
+        raise ToolInputError("pass min_value, max_value, or both")
+    if min_value is not None and max_value is not None and min_value > max_value:
+        raise ToolInputError("min_value must not exceed max_value")
+    if not 0 <= int(inside) <= 255:
+        raise ToolInputError("inside must be a byte value (0-255)")
+    if outside is not None and not 0 <= int(outside) <= 255:
+        raise ToolInputError("outside must be a byte value (0-255)")
+    if outside is None and int(inside) == 0:
+        raise ToolInputError("inside cannot be 0 when outside is nodata")
+    outside_value = 0 if outside is None else int(outside)
+    dst = _target(workspace, out)
+    with _source(workspace, path, whole=True) as src:
+        _check_bands(src, {"band": band})
+        values = src.read(band, masked=True).astype("float64")
+        valid = ~np.ma.getmaskarray(values) & np.isfinite(np.ma.getdata(values))
+        data = np.ma.getdata(values)
+        selected = valid
+        if min_value is not None:
+            selected = selected & (data >= min_value)
+        if max_value is not None:
+            selected = selected & (data <= max_value)
+        mask = np.full(data.shape, outside_value, dtype="uint8")
+        mask[selected] = int(inside)
+        profile = src.profile.copy()
+        profile.update(
+            dtype="uint8",
+            count=1,
+            nodata=outside_value if outside is None else None,
+            compress="deflate",
+        )
+        with rasterio.open(dst, "w", **profile) as ds:
+            ds.write(mask, 1)
+    return dst
+
+
 def spectral_index(
     workspace: Workspace,
     path: str,
@@ -1237,6 +1289,7 @@ __all__ = [
     "sample_point",
     "slope",
     "spectral_index",
+    "threshold",
     "to_cog",
     "to_cog_if_needed",
     "zonal_stats",

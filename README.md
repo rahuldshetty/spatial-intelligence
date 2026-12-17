@@ -24,9 +24,7 @@ every output is a real file in the workspace you can inspect or reuse.
 
 **🧮 Raster analysis**
 
-- Clip, reproject, rescale, spectral indices (NDVI, GNDVI, NDWI, NDMI, NDBI,
-  NBR, EVI, SAVI), zonal statistics, terrain (hillshade, slope, aspect),
-  contour, polygonize, RGB composites, COG conversion. A striped GeoTIFF is
+- Clip, reproject, rescale, spectral indices (NDVI, GNDVI, NDWI, NDMI, NDBI, NBR, EVI, SAVI), threshold masks, zonal statistics, terrain (hillshade, slope, aspect), contour, polygonize, RGB composites, COG conversion. A striped GeoTIFF is
   converted to a COG copy when the map needs one.
 - Remote COG URLs are read by HTTP range request, so clipping a scene to a
   town-sized window costs a few megabytes instead of the whole band.
@@ -62,6 +60,9 @@ every output is a real file in the workspace you can inspect or reuse.
 
 - The agent authors the live map: raster and vector layers, styling, heatmaps,
   swipe comparison. Changes persist to the workspace's `.geolibre.json`.
+- Temporal layers: `temporal_inventory` finds dated rasters, STAC Items, and
+  timestamped vector columns; `add_temporal_rasters` and `add_temporal_layer`
+  bind them to GeoLibre's Time Slider, and the binding survives reload.
 - Long operations report progress; the agent can pause and ask you a structured
   question when a choice would change the result.
 

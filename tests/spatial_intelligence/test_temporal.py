@@ -42,13 +42,15 @@ class TemporalTestCase(unittest.TestCase):
             dataset.write(np.full((1, 3, 4), value, dtype="float32"))
         return relative
 
-    def write_geojson(self, relative: str, features: list[dict]) -> str:
+    def write_geojson(
+        self, relative: str, features: list[dict], crs: dict | None = None
+    ) -> str:
         path = self.workspace.resolve(relative, write=True)
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(
-            json.dumps({"type": "FeatureCollection", "features": features}),
-            encoding="utf-8",
-        )
+        collection = {"type": "FeatureCollection", "features": features}
+        if crs is not None:
+            collection["crs"] = crs
+        path.write_text(json.dumps(collection), encoding="utf-8")
         return relative
 
     def snapshot(self) -> dict:
@@ -105,6 +107,23 @@ class TemporalHelperTests(unittest.TestCase):
                 "timestamp",
             )
         self.assertIn("mixes", str(caught.exception))
+
+    def test_month_binding_aligns_bounds_to_month_starts(self):
+        binding = temporal.build_binding(
+            [point("2026-01-22T05:25:15Z"), point("2026-10-29T05:25:20Z")],
+            "timestamp",
+            granularity="month",
+            window_before=0,
+            window_after=1,
+        )
+        state = temporal.slider_state(binding)
+
+        self.assertEqual(temporal.format_time(binding["min"], "month"), "2026-01-01")
+        self.assertEqual(temporal.format_time(binding["max"], "month"), "2026-10-01")
+        self.assertEqual(state["startDate"], "2026-01-01")
+        self.assertEqual(state["endDate"], "2026-10-01")
+        self.assertEqual(state["currentDate"], "2026-01-01")
+        self.assertEqual(state["interval"], 1)
 
 
 class TemporalInventoryTests(TemporalTestCase):
@@ -180,10 +199,87 @@ class TemporalLayerTests(TemporalTestCase):
         state = project["plugins"]["settings"][temporal.TIME_SLIDER_PLUGIN]
         self.assertEqual(state["startDate"], "2026-01-01")
         self.assertEqual(state["endDate"], "2026-01-20")
+        self.assertEqual(state["interval"], 1)
         self.assertIn(temporal.TIME_SLIDER_PLUGIN, project["plugins"]["activePluginIds"])
         self.assertEqual(
             self.reload_timeline()["bindings"][0]["layerId"], result["layerId"]
         )
+
+    def test_adding_temporal_layers_accumulates_range_and_available_dates(self):
+        january = self.write_geojson(
+            "data/jan.geojson", [point("2026-01-22")]
+        )
+        april = self.write_geojson(
+            "data/apr.geojson", [point("2026-04-22")]
+        )
+        october = self.write_geojson(
+            "data/oct.geojson", [point("2026-10-29")]
+        )
+
+        layerops.add_temporal_layer(self.workspace, self.map, january, "Jan")
+        layerops.add_temporal_layer(self.workspace, self.map, april, "Apr")
+        result = layerops.add_temporal_layer(
+            self.workspace, self.map, october, "Oct"
+        )
+
+        state = self.snapshot()["plugins"]["settings"][temporal.TIME_SLIDER_PLUGIN]
+        self.assertEqual(state["startDate"], "2026-01-22")
+        self.assertEqual(state["endDate"], "2026-10-29")
+        self.assertEqual(state["currentDate"], "2026-01-22")
+        self.assertEqual(
+            state["dates"], ["2026-01-22", "2026-04-22", "2026-10-29"]
+        )
+        self.assertEqual(
+            result["timeRange"], {"start": "2026-01-22", "end": "2026-10-29"}
+        )
+        self.assertEqual(
+            [layer["metadata"]["timeBinding"]["min"] for layer in self.map.project["layers"]],
+            [
+                temporal.parse_time_value("2026-01-22")[0],
+                temporal.parse_time_value("2026-04-22")[0],
+                temporal.parse_time_value("2026-10-29")[0],
+            ],
+        )
+
+    def test_add_temporal_layer_reprojects_projected_geojson_to_wgs84(self):
+        from pyproj import Transformer
+
+        source_coord = [790825.742312411, 1454573.8501638644]
+        feature = {
+            "type": "Feature",
+            "properties": {"name": "water", "timestamp": "2026-01-22T05:25:15Z"},
+            "geometry": {
+                "type": "Polygon",
+                "coordinates": [
+                    [
+                        source_coord,
+                        [source_coord[0] + 10, source_coord[1]],
+                        [source_coord[0] + 10, source_coord[1] + 10],
+                        source_coord,
+                    ]
+                ],
+            },
+        }
+        source = self.write_geojson(
+            "data/projected.geojson",
+            [feature],
+            crs={"type": "name", "properties": {"name": "urn:ogc:def:crs:EPSG::32643"}},
+        )
+
+        result = layerops.add_temporal_layer(
+            self.workspace, self.map, source, "Projected"
+        )
+
+        layer = self.layer(result["layerId"])
+        self.assertNotIn("crs", layer["geojson"])
+        expected_x, expected_y = Transformer.from_crs(
+            "EPSG:32643", "EPSG:4326", always_xy=True
+        ).transform(*source_coord)
+        actual_x, actual_y = layer["geojson"]["features"][0]["geometry"]["coordinates"][0][0]
+        self.assertAlmostEqual(actual_x, expected_x, places=6)
+        self.assertAlmostEqual(actual_y, expected_y, places=6)
+        self.assertLess(abs(actual_x), 180)
+        self.assertLess(abs(actual_y), 90)
 
     def test_add_temporal_layer_rejects_mixed_date_forms(self):
         source = self.write_geojson(
@@ -228,6 +324,9 @@ class TemporalLayerTests(TemporalTestCase):
         state = project["plugins"]["settings"][temporal.TIME_SLIDER_PLUGIN]
         self.assertEqual(state["granularity"], "day")
         self.assertEqual(state["endDate"], "2026-02-02")
+        self.assertEqual(
+            state["dates"], ["2026-01-01", "2026-01-15", "2026-02-01"]
+        )
         self.assertEqual(self.reload_timeline()["frames"][0]["layerId"], result["layers"][0]["layerId"])
 
     def test_add_temporal_rasters_rejects_duplicate_dates(self):

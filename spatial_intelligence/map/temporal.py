@@ -81,6 +81,21 @@ def granularity_for_span(span_ms: float) -> str:
     return "year"
 
 
+def floor_time(value: int, unit: str) -> int:
+    moment = _from_ms(value)
+    if unit == "hour":
+        moment = moment.replace(minute=0, second=0, microsecond=0)
+    elif unit == "day":
+        moment = moment.replace(hour=0, minute=0, second=0, microsecond=0)
+    elif unit == "month":
+        moment = moment.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+    elif unit == "year":
+        moment = moment.replace(
+            month=1, day=1, hour=0, minute=0, second=0, microsecond=0
+        )
+    return _to_ms(moment)
+
+
 def shift_time(value: int, unit: str, amount: int) -> int:
     moment = _from_ms(value)
     if unit == "hour":
@@ -154,14 +169,15 @@ def analyze_values(values: list[Any]) -> dict[str, Any] | None:
     stamps = [stamp for stamp, _ in parsed]
     minimum, maximum = min(stamps), max(stamps)
     span = maximum - minimum
-    if span <= 0:
-        span = _DAY_MS
+    granularity = "day" if span <= 0 else granularity_for_span(span)
+    if value_kind == "isoDate" and granularity == "hour":
+        granularity = "day"
     return {
         "coverage": round(len(parsed) / len(present), 3),
         "valueKind": value_kind,
         "minMs": minimum,
         "maxMs": maximum,
-        "granularity": granularity_for_span(span),
+        "granularity": granularity,
         "count": len(parsed),
     }
 
@@ -227,10 +243,8 @@ def build_binding(
                 raise ToolInputError(f"property {name!r} datetimes must be in UTC")
 
     selected = granularity or analysis["granularity"]
-    minimum = int(analysis["minMs"])
-    maximum = int(analysis["maxMs"])
-    if maximum <= minimum:
-        maximum = shift_time(minimum, selected, 1)
+    minimum = floor_time(int(analysis["minMs"]), selected)
+    maximum = floor_time(int(analysis["maxMs"]), selected)
     binding: dict[str, Any] = {
         "property": name,
         "valueKind": value_kind,
@@ -247,6 +261,121 @@ def build_binding(
 def time_span(start_ms: int, end_ms: int | None = None) -> dict[str, int | None]:
     """Build a raster layer's ``metadata.timeSpan``."""
     return {"begin": int(start_ms), "end": None if end_ms is None else int(end_ms)}
+
+
+_MAX_SLIDER_DATES = 366
+
+
+def _layer_timestamps(
+    layer: dict[str, Any], binding: dict[str, Any], limit: int
+) -> set[int] | None:
+    """Collect timestamps for a bound vector layer, or None when too many."""
+    prop = binding.get("property")
+    geojson = layer.get("geojson") if isinstance(layer.get("geojson"), dict) else {}
+    features = geojson.get("features") if isinstance(geojson, dict) else None
+    if not isinstance(prop, str) or not isinstance(features, list):
+        return set()
+    stamps: set[int] = set()
+    cache: dict[Any, int | None] = {}
+    for feature in features:
+        props = feature.get("properties") if isinstance(feature, dict) else None
+        if not isinstance(props, dict):
+            continue
+        raw = props.get(prop)
+        try:
+            stamp = cache[raw]
+        except (KeyError, TypeError):
+            parsed = parse_time_value(raw)
+            stamp = parsed[0] if parsed is not None else None
+            try:
+                cache[raw] = stamp
+            except TypeError:
+                pass
+        if stamp is None:
+            continue
+        stamps.add(stamp)
+        if len(stamps) > limit:
+            return None
+    return stamps
+
+
+def merged_timeline_state(
+    project: dict[str, Any],
+    *,
+    speed: int = 1000,
+    loop: bool = True,
+    autoplay: bool = False,
+    previous_state: dict[str, Any] | None = None,
+) -> dict[str, Any] | None:
+    """Build slider state spanning every temporally bound layer on the map.
+
+    Repeated add_temporal_layer / add_temporal_rasters calls accumulate into one
+    timeline. When the bound layers cover a small set of timestamps, the slider
+    steps through those dates only instead of empty intervals between them.
+    """
+    bounds: list[tuple[int, int]] = []
+    dates: set[int] = set()
+    dates_full = False
+    unit = "day"
+    widest = -1
+    for layer in project.get("layers") or []:
+        metadata = layer.get("metadata") if isinstance(layer, dict) else None
+        if not isinstance(metadata, dict):
+            continue
+        binding = metadata.get(TIME_BINDING_KEY)
+        span = metadata.get(TIME_SPAN_KEY)
+        if isinstance(binding, dict) and isinstance(binding.get("min"), int) and isinstance(
+            binding.get("max"), int
+        ):
+            low, high = int(binding["min"]), int(binding["max"])
+            bounds.append((low, high))
+            span_ms = high - low
+            if span_ms > widest:
+                widest = span_ms
+                granularity = binding.get("granularity")
+                if granularity in GRANULARITIES:
+                    unit = granularity
+            if not dates_full:
+                collected = _layer_timestamps(layer, binding, _MAX_SLIDER_DATES)
+                if collected is None:
+                    dates_full = True
+                else:
+                    if not collected:
+                        collected = {low, high}
+                    dates.update(collected)
+                    if len(dates) > _MAX_SLIDER_DATES:
+                        dates_full = True
+        if isinstance(span, dict) and isinstance(span.get("begin"), int):
+            begin = int(span["begin"])
+            end = span.get("end") if isinstance(span.get("end"), int) else begin
+            bounds.append((begin, end))
+            if not dates_full:
+                dates.add(begin)
+    if not bounds:
+        return None
+
+    start_ms = min(low for low, _ in bounds)
+    end_ms = max(high for _, high in bounds)
+    selected_dates: list[int] | None = None
+    if not dates_full:
+        aligned = sorted({floor_time(value, unit) for value in dates})
+        if 1 < len(aligned) <= _MAX_SLIDER_DATES:
+            selected_dates = aligned
+
+    current_ms = start_ms
+    if isinstance(previous_state, dict):
+        parsed_current = parse_time_value(previous_state.get("currentDate"))
+        if parsed_current is not None and start_ms <= parsed_current[0] <= end_ms:
+            current_ms = parsed_current[0]
+
+    return slider_state(
+        {"min": start_ms, "max": end_ms, "granularity": unit},
+        speed=speed,
+        loop=loop,
+        autoplay=autoplay,
+        dates=selected_dates,
+        current_date=current_ms,
+    )
 
 
 def slider_state(
@@ -275,11 +404,11 @@ def slider_state(
             parsed_dates.append(parsed[0])
         if not parsed_dates:
             raise ToolInputError("dates must not be empty")
-        parsed_dates = sorted(set(parsed_dates))
+        parsed_dates = sorted(
+            {floor_time(value, granularity) for value in parsed_dates}
+        )
         formatted_dates = [format_time(value, granularity) for value in parsed_dates]
-        start_ms, end_ms = parsed_dates[0], parsed_dates[-1]
-    else:
-        start_ms, end_ms = int(binding["min"]), int(binding["max"])
+    start_ms, end_ms = int(binding["min"]), int(binding["max"])
 
     if current_date is None:
         current_ms = start_ms
@@ -292,6 +421,7 @@ def slider_state(
     state: dict[str, Any] = {
         "startDate": format_time(start_ms, granularity),
         "endDate": format_time(end_ms, granularity),
+        "interval": 1,
         "granularity": granularity,
         "granularities": list(GRANULARITIES),
         "currentDate": format_time(current_ms, granularity),
@@ -344,8 +474,10 @@ __all__ = [
     "TIME_SPAN_KEY",
     "analyze_values",
     "build_binding",
+    "floor_time",
     "format_time",
     "granularity_for_span",
+    "merged_timeline_state",
     "parse_time_value",
     "shift_time",
     "slider_state",

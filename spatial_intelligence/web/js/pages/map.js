@@ -154,6 +154,18 @@ function attachBridge() {
       if (pendingEchoSeq !== null && seq === pendingEchoSeq) {
         pendingEchoSeq = null;
         if (dropsPlugins(lastPostedProject, data.project)) return;
+        if (sameProject(data.project, lastPostedProject)) {
+          lastRemoteProject = data.project;
+          state.map_project = data.project;
+          return;
+        }
+      }
+      if (data.project) {
+        if (sameProject(withoutSliderClock(lastRemoteProject), withoutSliderClock(data.project))) {
+          lastRemoteProject = data.project;
+          state.map_project = data.project;
+          return;
+        }
       }
       lastRemoteProject = data.project;
       // Track app-initiated edits (pan/zoom/layer edits) in the local project
@@ -201,7 +213,21 @@ function canonical(value) {
   return value;
 }
 
-function sameProject(a, b) {
-  if (a == null || b == null) return a === b;
-  return JSON.stringify(canonical(a)) === JSON.stringify(canonical(b));
-}
+ function sameProject(a, b) {
+   if (a == null || b == null) return a === b;
+   return JSON.stringify(canonical(a)) === JSON.stringify(canonical(b));
+ }
+
+ function withoutSliderClock(project) {
+   const plugins = project && project.plugins;
+   const slider = plugins && plugins.settings && plugins.settings["maplibre-gl-time-slider"];
+   if (!slider || typeof slider !== "object" || !("currentDate" in slider)) return project;
+   const { currentDate: _currentDate, ...rest } = slider;
+   return {
+     ...project,
+     plugins: {
+       ...plugins,
+       settings: { ...plugins.settings, "maplibre-gl-time-slider": rest },
+     },
+   };
+ }

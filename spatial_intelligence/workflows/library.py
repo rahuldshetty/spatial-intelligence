@@ -64,9 +64,52 @@ timestamp column, then apply:
 - Vectors: add_temporal_layer with the timestamp property; use cumulative=true
   for a trail when the user wants accumulated observations.
 - Change over time: spectral_index on each date, threshold the index, polygonize
-  the mask, then bind the dated polygons with add_temporal_layer.
+  the mask, simplify(preserve_topology=False) before dissolve, then bind dated
+  layers with add_temporal_layer.
+- Water timelines: use mndwi (green + swir16). Read the product's scale/offset
+  first: Earth Search Sentinel-2 COGs typically use scale=10000, offset=0; apply
+  offset=-1000 only when metadata declares the baseline 04.00+ BOA offset. Mask
+  clouds with mask_classes using SCL classes [3,8,9,10,11]; threshold a
+  calibrated value (0.1-0.2); clean_mask(min_area_ha=1.0) before polygonize.
+  Simplify large outputs with preserve_topology=False before dissolve;
+  polygonized masks are already disjoint, so avoid buffer(0). Do not use bare
+  NDWI >= 0 as a clean water mask.
+Keep the AOI compact for 10 m processing or use a coarser resolution.
 Verify with describe_map and fit_bounds. Report the dates, output paths, and any
 layer that could not be bound.
+"""
+
+SURFACE_WATER_PROMPT = """\
+Map surface water extent over the area of interest with a cloud-cleaned,
+calibrated workflow.
+
+Area of interest: {aoi}
+Analysis goal: {notes}
+
+Work with the tools you have:
+- Search STAC Sentinel-2 L2A for low-cloud scenes over the AOI. Clip B03
+  (green), B08 (NIR), B11 (SWIR1), and SCL to the same AOI bounds.
+- Compute mndwi from green + swir16 with spectral_index using the product's
+  scale/offset. Earth Search Sentinel-2 COGs typically use scale=10000,
+  offset=0; use offset=-1000 only when metadata declares baseline 04.00+ BOA
+  offset. If B11 is unavailable, fall back to ndwi and say so.
+- Mask cloud shadow, clouds, thin cirrus, and snow/ice with mask_classes using
+  classes_path=<SCL> and classes=[3,8,9,10,11], dilate_px=1.
+- Threshold the masked index with a calibrated value: MNDWI is often 0.1-0.2
+  (NDWI 0.1-0.2); use raster_stats/histogram to check and state the threshold.
+  Do not default to bare NDWI >= 0 across a whole AOI.
+- Clean speckle with clean_mask using min_area_ha=1.0 and open_radius_px=1,
+  then polygonize the cleaned mask and simplify(preserve_topology=False) before
+  dissolve. Polygonized masks are disjoint; avoid buffer(0). Report total AOI
+  water and the
+  largest connected water body separately, plus the number of polygons and any
+  dates skipped for cloud. For large AOIs, use a smaller sub-AOI or coarser
+  resolution to keep 10 m processing bounded.
+- For multiple dates, stamp each feature with a timestamp, call
+  temporal_inventory, and bind with add_temporal_layer using one style. Verify
+  with describe_map and fit_bounds.
+Keep outputs under results/ and report paths, dates, threshold, cloud handling,
+and area numbers.
 """
 
 CHANGE_PROMPT = """\
@@ -330,6 +373,28 @@ WORKFLOWS: tuple[WorkflowSpec, ...] = (
             "spectral_index",
             "threshold",
             "polygonize",
+            "describe_map",
+            "fit_bounds",
+        ),
+    ),
+    WorkflowSpec(
+        id="surface-water",
+        label="Surface water",
+        summary="Map cloud-cleaned, calibrated water extent and its change over time.",
+        params=(AOI_FIELD, NOTES_FIELD),
+        prompt=SURFACE_WATER_PROMPT,
+        requires=(
+            "list_data_sources",
+            "search_data",
+            "clip",
+            "spectral_index",
+            "mask_classes",
+            "clean_mask",
+            "threshold",
+            "polygonize",
+            "temporal_inventory",
+            "add_temporal_layer",
+            "add_geojson",
             "describe_map",
             "fit_bounds",
         ),

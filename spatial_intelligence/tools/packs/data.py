@@ -100,6 +100,8 @@ class DataPack:
         declare the spatial capability. ``filters`` takes the source-specific
         names from ``describe_data_source``. Results carry a stable ``key``;
         pass its source and dataset id to ``add_data`` or ``download_data``.
+        Keep ``limit`` small (3-10) when choosing scenes: raster results include
+        the scene's band URL map.
         """
         query = DataQuery(
             text=text or "",
@@ -165,13 +167,18 @@ class DataPack:
 
 
 def _page_payload(source_id: str, page) -> dict:
+    datasets = []
+    for dataset in page.datasets:
+        payload = dataset.as_dict()
+        if (payload.get("properties") or {}).get("bands"):
+            payload.pop("assets", None)
+        payload["key"] = dataset.key
+        datasets.append(payload)
     return {
         "source": source_id,
         "total": page.total,
         "next_cursor": page.next_cursor,
-        "datasets": [
-            {**dataset.as_dict(), "key": dataset.key} for dataset in page.datasets
-        ],
+        "datasets": datasets,
     }
 
 

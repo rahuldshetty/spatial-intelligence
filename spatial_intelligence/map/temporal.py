@@ -200,6 +200,11 @@ def build_binding(
     for key, label in ((window_before, "window_before"), (window_after, "window_after")):
         if isinstance(key, bool) or not isinstance(key, int) or key < 0:
             raise ToolInputError(f"{label} must be a non-negative integer")
+    if window_after < 1:
+        raise ToolInputError(
+            "window_after must be at least 1: GeoLibre's upper time bound is "
+            "exclusive, so window_after=0 hides the current period"
+        )
     if granularity is not None and granularity not in GRANULARITIES:
         raise ToolInputError(f"granularity must be one of {', '.join(GRANULARITIES)}")
 

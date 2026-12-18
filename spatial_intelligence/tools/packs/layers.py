@@ -348,7 +348,9 @@ class LayersPack:
         slider steps shown around the current date; ``cumulative=True`` keeps
         earlier features visible as a trail. ``granularity`` is hour, day, month,
         or year and defaults to the time span. Use ``add_temporal_rasters`` for
-        per-date rasters.
+        per-date rasters. For large point/event layers, drop unused properties
+        or dissolve by the time property into per-period MultiPoint features
+        first: GeoLibre inlines GeoJSON and rebuilds the source on time changes.
         """
         result = layerops.add_temporal_layer(
             self._rt.workspace,

@@ -114,12 +114,15 @@ CAPABILITIES: tuple[Capability, ...] = (
         id="raster.processing",
         title="Raster processing",
         summary=(
-            "Inspect and derive rasters: clip, reproject, rescale, spectral indices, "
-            "zonal statistics, terrain (hillshade/slope/aspect), vectorize, and COGs."
+            "Inspect and derive rasters: clip, reproject, rescale, spectral indices "
+            "(including MNDWI and calibrated offsets), cloud/class masking, mask "
+            "cleanup, zonal statistics, terrain (hillshade/slope/aspect), vectorize, "
+            "and COGs."
         ),
         keywords=(
             "raster", "imagery", "satellite", "clip", "reproject", "cog", "band",
-            "ndvi", "index", "zonal", "statistics", "hillshade", "slope", "aspect",
+            "ndvi", "ndwi", "mndwi", "index", "water", "cloud", "scl", "mask",
+            "morphology", "sieve", "zonal", "statistics", "hillshade", "slope", "aspect",
             "terrain", "dem", "elevation", "polygonize", "vectorize", "composite", "stretch",
             "remote", "url", "cog", "window", "subset", "contour", "isolines",
             "skimage", "filter", "morphology", "segmentation",
@@ -134,6 +137,8 @@ CAPABILITIES: tuple[Capability, ...] = (
             "band_math",
             "to_cog",
             "spectral_index",
+            "mask_classes",
+            "clean_mask",
             "threshold",
             "zonal_stats",
             "hillshade",

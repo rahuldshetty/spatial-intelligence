@@ -255,9 +255,10 @@ def search_scenes(
     limit = max(1, min(int(limit), MAX_LIMIT))
     interval = _datetime_interval(start, end)
 
+    page_limit = MAX_PAGE_LIMIT if cloud_max is not None or sort == "cloud" else limit
     payload: dict[str, Any] = {
         "collections": list(dict.fromkeys(requested)),
-        "limit": max(1, min(limit, MAX_PAGE_LIMIT)),
+        "limit": max(1, min(page_limit, MAX_PAGE_LIMIT)),
     }
     if bounds is not None:
         payload["bbox"] = list(bounds)
@@ -286,6 +287,7 @@ def search_scenes(
     return {
         "catalog": catalog.key,
         "matched": matched,
+        "filtered": len(scenes),
         "scenes": [
             _present(scene, signer) if sign else dict(scene)
             for scene in scenes[:limit]

@@ -24,7 +24,7 @@ every output is a real file in the workspace you can inspect or reuse.
 
 **🧮 Raster analysis**
 
-- Clip, reproject, rescale, spectral indices (NDVI, GNDVI, NDWI, NDMI, NDBI, NBR, EVI, SAVI), threshold masks, zonal statistics, terrain (hillshade, slope, aspect), contour, polygonize, RGB composites, COG conversion. A striped GeoTIFF is
+- Clip, reproject, rescale, spectral indices (NDVI, GNDVI, NDWI, MNDWI, NDMI, NDBI, NBR, EVI, SAVI) with scale/offset calibration, class/cloud masking, mask cleanup (morphology and minimum area), threshold masks, zonal statistics, terrain (hillshade, slope, aspect), contour, polygonize, RGB composites, COG conversion. A striped GeoTIFF is
   converted to a COG copy when the map needs one.
 - Remote COG URLs are read by HTTP range request, so clipping a scene to a
   town-sized window costs a few megabytes instead of the whole band.

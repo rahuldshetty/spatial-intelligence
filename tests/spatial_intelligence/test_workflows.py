@@ -106,6 +106,15 @@ class SpecTests(unittest.TestCase):
 
         self.assertIn("segmentation", str(raised.exception))
 
+    def test_surface_water_workflow_uses_calibrated_masking_and_cleanup(self):
+        spec = workflows.get("surface-water")
+        self.assertIn("mndwi", spec.prompt)
+        self.assertIn("mask_classes", spec.prompt)
+        self.assertIn("clean_mask", spec.prompt)
+        self.assertIn("scale=10000", spec.prompt)
+        self.assertIn("offset=0", spec.prompt)
+        self.assertIn("offset=-1000", spec.prompt)
+
 
 class TargetTests(unittest.TestCase):
     """The target comes from the model, never from an invented default."""

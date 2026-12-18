@@ -386,6 +386,105 @@ class RasterAnalysisTests(RasterTestCase):
         self.assertAlmostEqual(float(scaled.mean()), 1.0 / 2.05, places=5)
         self.assertNotAlmostEqual(float(raw.mean()), float(scaled.mean()), places=3)
 
+    def test_spectral_index_applies_offset_and_computes_mndwi(self):
+        raw = np.stack(
+            [
+                np.full((4, 4), 1600, dtype="uint16"),  # green
+                np.full((4, 4), 1400, dtype="uint16"),  # nir
+            ]
+        )
+        self.write_grid("data/stack.tif", raw)
+        raster.spectral_index(
+            self.workspace,
+            "data/stack.tif",
+            "results/ndwi-offset.tif",
+            "ndwi",
+            {"green": 1, "nir": 2},
+            scale=10000,
+            offset=-1000,
+        )
+        values, _ = self.read_band("results/ndwi-offset.tif")
+        self.assertAlmostEqual(float(values.mean()), 0.2, places=5)
+
+        mndwi = np.stack(
+            [
+                np.full((4, 4), 0.2, dtype="float32"),  # green
+                np.full((4, 4), 0.05, dtype="float32"),  # swir16
+            ]
+        )
+        self.write_grid("data/mndwi.tif", mndwi)
+        raster.spectral_index(
+            self.workspace,
+            "data/mndwi.tif",
+            "results/mndwi.tif",
+            "mndwi",
+            {"green": 1, "swir16": 2},
+        )
+        values, _ = self.read_band("results/mndwi.tif")
+        self.assertAlmostEqual(float(values.mean()), 0.6, places=5)
+
+    def test_mask_classes_masks_matching_and_missing_classes(self):
+        base = np.full((3, 4), 0.5, dtype="float32")
+        classes = np.array(
+            [[8, 3, 4, 4], [4, 4, 4, 4], [4, 4, 4, 4]], dtype="uint8"
+        )
+        self.write_grid("data/ndwi.tif", base, nodata=np.nan)
+        self.write_grid("data/scl.tif", classes)
+
+        raster.mask_classes(
+            self.workspace,
+            "data/ndwi.tif",
+            "data/scl.tif",
+            "results/ndwi-masked.tif",
+            [3, 8, 9, 10, 11],
+        )
+        values, ds = self.read_band("results/ndwi-masked.tif")
+        self.assertTrue(np.ma.getmaskarray(values)[0, 0])
+        self.assertTrue(np.ma.getmaskarray(values)[0, 1])
+        self.assertEqual(int(np.ma.getmaskarray(values).sum()), 2)
+        self.assertTrue(np.isnan(ds.nodata))
+
+    def test_mask_classes_resamples_a_coarser_class_grid_and_dilates(self):
+        self.write_grid("data/base.tif", np.full((4, 4), 1.0, dtype="float32"))
+        self.write_grid(
+            "data/scl20.tif",
+            np.array([[8, 4], [4, 4]], dtype="uint8"),
+            pixel=20.0,
+        )
+
+        raster.mask_classes(
+            self.workspace,
+            "data/base.tif",
+            "data/scl20.tif",
+            "results/masked.tif",
+            [8],
+            dilate_px=1,
+        )
+        values, _ = self.read_band("results/masked.tif")
+        self.assertGreaterEqual(int(np.ma.getmaskarray(values).sum()), 4)
+        self.assertLess(int(np.ma.getmaskarray(values).sum()), 16)
+
+    def test_clean_mask_removes_small_components_and_fills_holes(self):
+        mask = np.zeros((5, 5), dtype="uint8")
+        mask[1:4, 1:4] = 1
+        mask[2, 2] = 0  # hole inside the main component
+        mask[0, 4] = 1  # single-pixel speckle
+        self.write_grid("data/mask.tif", mask, nodata=0)
+
+        raster.clean_mask(
+            self.workspace,
+            "data/mask.tif",
+            "results/cleaned.tif",
+            min_area_ha=0.02,  # 200 m2 = 2 pixels at 10 m
+            fill_holes=True,
+        )
+        path = self.workspace.resolve("results/cleaned.tif", must_exist=True)
+        with rasterio.open(path) as ds:
+            cleaned = ds.read(1)
+        self.assertEqual(int(cleaned.sum()), 9)
+        self.assertEqual(int(cleaned[0, 4]), 0)
+        self.assertEqual(int(cleaned[2, 2]), 1)
+
     def test_spectral_index_marks_masked_pixels_as_nodata(self):
         red = np.full((4, 4), 0.2, dtype="float32")
         nir = np.full((4, 4), 0.6, dtype="float32")
@@ -1125,11 +1224,13 @@ class RasterPackTests(RasterTestCase):
             [
                 "aspect",
                 "band_math",
+                "clean_mask",
                 "clip",
                 "compose_rgb",
                 "contour",
                 "gdal_translate",
                 "hillshade",
+                "mask_classes",
                 "polygonize",
                 "raster_info",
                 "raster_stats",

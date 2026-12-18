@@ -507,6 +507,29 @@ class MapLayerServiceTests(MapTestCase):
         self.assertEqual(result["style"]["strokeOpacity"], 0.5)
         self.assertTrue(result["style"]["labels"]["numberFormatEnabled"])
 
+    def test_style_layer_coerces_numeric_strings_and_rejects_bad_numbers(self):
+        self.geojson_file("data/points.geojson")
+        layer_id = layerops.add_geojson(
+            self.workspace, self.map, "data/points.geojson", "Points"
+        )
+
+        result = layerops.style_layer(
+            self.workspace,
+            self.map,
+            layer_id,
+            {"circleRadius": "6", "labels": {"enabled": "true", "field": "name", "size": "18"}},
+        )
+
+        self.assertEqual(result["style"]["circleRadius"], 6)
+        self.assertIsInstance(result["style"]["circleRadius"], int)
+        self.assertTrue(result["style"]["labels"]["enabled"])
+        self.assertEqual(result["style"]["labels"]["size"], 18)
+        self.assertEqual(self.snapshot_project()["styles"][layer_id]["circleRadius"], 6)
+
+        with self.assertRaises(ToolInputError) as caught:
+            layerops.style_layer(self.workspace, self.map, layer_id, {"circleRadius": "large"})
+        self.assertIn("circleRadius must be a number", str(caught.exception))
+
     def test_style_layer_rejects_an_unknown_label_key(self):
         self.geojson_file("data/points.geojson")
         layer_id = layerops.add_geojson(

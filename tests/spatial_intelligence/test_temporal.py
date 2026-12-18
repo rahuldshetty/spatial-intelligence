@@ -108,6 +108,16 @@ class TemporalHelperTests(unittest.TestCase):
             )
         self.assertIn("mixes", str(caught.exception))
 
+    def test_binding_rejects_a_zero_width_window(self):
+        with self.assertRaises(ToolInputError) as caught:
+            temporal.build_binding(
+                [point("2026-01-01T00:00:00Z")],
+                "timestamp",
+                window_before=0,
+                window_after=0,
+            )
+        self.assertIn("window_after must be at least 1", str(caught.exception))
+
     def test_month_binding_aligns_bounds_to_month_starts(self):
         binding = temporal.build_binding(
             [point("2026-01-22T05:25:15Z"), point("2026-10-29T05:25:20Z")],
@@ -187,7 +197,7 @@ class TemporalLayerTests(TemporalTestCase):
             source,
             "Observations",
             window_before=1,
-            window_after=0,
+            window_after=1,
             cumulative=True,
         )
 

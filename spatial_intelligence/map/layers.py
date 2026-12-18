@@ -26,6 +26,7 @@ from ..contracts.errors import ToolInputError
 from ..workspace import Workspace, WorkspaceError
 from ..geo import raster
 from . import locked, styles
+from . import temporal as temporal_layers
 from .document import persist_map
 
 #: Layer metadata key holding the workspace-relative path of a local source.
@@ -38,6 +39,9 @@ __all__ = [
     "add_geojson",
     "add_legend",
     "add_raster",
+    "add_temporal_layer",
+    "add_temporal_rasters",
+    "clear_timeline",
     "add_tile_layer",
     "add_vector",
     "add_wms",
@@ -104,6 +108,9 @@ def describe(map_obj: Map) -> dict:
         record = records.get(str(entry.get("id")))
         if record is not None:
             entry["style"] = styles.summary(map_obj.project, record)
+    timeline = temporal_layers.timeline_summary(map_obj.project)
+    if timeline is not None:
+        summary["timeline"] = timeline
     return summary
 
 
@@ -344,6 +351,313 @@ def add_geojson(
         _tag_local_source(map_obj, layer_id, source)
     persist_map(map_obj, workspace)
     return layer_id
+
+
+def _transform_position(position: Any, transformer: Any) -> Any:
+    if not isinstance(position, (list, tuple)) or len(position) < 2:
+        return position
+    x, y = transformer.transform(position[0], position[1])
+    return [x, y, *position[2:]]
+
+
+def _transform_geometry(geometry: dict[str, Any], transformer: Any) -> None:
+    kind = geometry.get("type")
+    if kind == "GeometryCollection":
+        for child in geometry.get("geometries") or []:
+            if isinstance(child, dict):
+                _transform_geometry(child, transformer)
+        return
+    coords = geometry.get("coordinates")
+    if not isinstance(coords, list):
+        return
+    if kind == "Point":
+        geometry["coordinates"] = _transform_position(coords, transformer)
+    elif kind in {"MultiPoint", "LineString"}:
+        geometry["coordinates"] = [_transform_position(p, transformer) for p in coords]
+    elif kind in {"MultiLineString", "Polygon"}:
+        geometry["coordinates"] = [
+            [_transform_position(p, transformer) for p in part] for part in coords
+        ]
+    elif kind == "MultiPolygon":
+        geometry["coordinates"] = [
+            [[_transform_position(p, transformer) for p in ring] for ring in polygon]
+            for polygon in coords
+        ]
+
+
+def _to_wgs84_collection(collection: dict[str, Any]) -> dict[str, Any]:
+    """Transform a projected GeoJSON collection to WGS84 for MapLibre."""
+    crs_info = collection.get("crs")
+    if not crs_info:
+        return collection
+    name = None
+    if isinstance(crs_info, dict):
+        properties = crs_info.get("properties")
+        if isinstance(properties, dict):
+            name = properties.get("name")
+    elif isinstance(crs_info, str):
+        name = crs_info
+    if not name:
+        return collection
+    from pyproj import CRS, Transformer
+
+    try:
+        source_crs = CRS.from_user_input(name)
+    except Exception as exc:  # noqa: BLE001 - report the invalid source CRS
+        raise ToolInputError(f"invalid GeoJSON CRS {name!r}: {exc}") from exc
+    if source_crs.equals("EPSG:4326") or source_crs.equals("OGC:CRS84"):
+        collection.pop("crs", None)
+        return collection
+    transformer = Transformer.from_crs(source_crs, "EPSG:4326", always_xy=True)
+    for feature in collection.get("features") or []:
+        geometry = feature.get("geometry") if isinstance(feature, dict) else None
+        if isinstance(geometry, dict):
+            _transform_geometry(geometry, transformer)
+    collection.pop("crs", None)
+    collection.pop("bbox", None)
+    return collection
+
+
+@locked
+def add_temporal_layer(
+    workspace: Workspace,
+    map_obj: Map,
+    data: str,
+    name: str,
+    *,
+    time_property: str = "timestamp",
+    style: dict[str, Any] | None = None,
+    window_before: int = 0,
+    window_after: int = 1,
+    cumulative: bool = False,
+    granularity: str | None = None,
+    speed: int = 1000,
+    loop: bool = True,
+    autoplay: bool = False,
+) -> dict[str, Any]:
+    """Add a GeoJSON layer and bind its features to GeoLibre's Time Slider."""
+    rel = None
+    source = data
+    if not _is_url(data) and not _is_geojson_literal(data):
+        resolved = workspace.resolve(data, must_exist=True)
+        rel = workspace.relative(resolved)
+        source = str(resolved)
+    try:
+        collection = geolibre_project.load_featurecollection(source)
+    except ValueError as exc:
+        raise ToolInputError(f"could not read the temporal layer: {exc}") from exc
+    collection = _to_wgs84_collection(collection)
+    features = collection.get("features")
+    if not isinstance(features, list) or not features:
+        raise ToolInputError("the GeoJSON has no features to bind to a timeline")
+    binding = temporal_layers.build_binding(
+        features,
+        time_property,
+        window_before=window_before,
+        window_after=window_after,
+        cumulative=cumulative,
+        granularity=granularity,
+    )
+    previous = temporal_layers.timeline_summary(map_obj.project)
+    previous_state = previous["state"] if previous else None
+    layer_id = map_obj.add_geojson(collection, clean_layer_name(name))
+    if style:
+        styles.apply_style(map_obj.project, layer_id, style)
+    if rel is not None:
+        _tag_local_source(map_obj, layer_id, rel)
+    layer = find_layer(map_obj, layer_id)
+    if layer is None:
+        raise ToolInputError("the temporal layer was not present after it was added")
+    layer.setdefault("metadata", {})[temporal_layers.TIME_BINDING_KEY] = binding
+    state = temporal_layers.merged_timeline_state(
+        map_obj.project,
+        speed=speed,
+        loop=loop,
+        autoplay=autoplay,
+        previous_state=previous_state,
+    )
+    if state is None:
+        raise ToolInputError("could not build the Time Slider state for the layer")
+    map_obj.set_plugin_state(temporal_layers.TIME_SLIDER_PLUGIN, state, activate=True)
+    persist_map(map_obj, workspace)
+    return {
+        "status": "applied",
+        "layer": layer.get("name"),
+        "layerId": layer_id,
+        "features": len(features),
+        "timeProperty": binding["property"],
+        "valueKind": binding["valueKind"],
+        "granularity": binding["granularity"],
+        "timeRange": {"start": state["startDate"], "end": state["endDate"]},
+        "binding": binding,
+        "plugin": temporal_layers.TIME_SLIDER_PLUGIN,
+        "pluginState": state,
+    }
+
+
+@locked
+def add_temporal_rasters(
+    workspace: Workspace,
+    map_obj: Map,
+    entries: list[dict[str, Any]],
+    *,
+    name: str = "Time series",
+    bands: list[int] | None = None,
+    colormap: str | None = None,
+    rescale: list[float] | None = None,
+    speed: int = 1000,
+    loop: bool = True,
+    autoplay: bool = False,
+    granularity: str | None = None,
+    file_url: Callable[[str], str] | None = None,
+) -> dict[str, Any]:
+    """Add one raster layer per timestamp and bind them to GeoLibre's Time Slider."""
+    if not entries:
+        raise ToolInputError("entries must contain at least one raster")
+    normalized: list[dict[str, Any]] = []
+    for position, entry in enumerate(entries, start=1):
+        if not isinstance(entry, dict):
+            raise ToolInputError(f"entry {position} must be an object")
+        path = entry.get("path")
+        if not isinstance(path, str) or not path.strip():
+            raise ToolInputError(f"entry {position} needs a path")
+        raw_start = entry.get("timestamp", entry.get("start", entry.get("datetime")))
+        parsed_start = temporal_layers.parse_time_value(raw_start)
+        if parsed_start is None:
+            raise ToolInputError(
+                f"entry {position} needs a supported timestamp, start, or datetime"
+            )
+        start_ms = parsed_start[0]
+        raw_end = entry.get("end", entry.get("end_datetime"))
+        end_ms = None
+        if raw_end is not None:
+            parsed_end = temporal_layers.parse_time_value(raw_end)
+            if parsed_end is None:
+                raise ToolInputError(f"entry {position} has an unsupported end: {raw_end!r}")
+            end_ms = parsed_end[0]
+            if end_ms <= start_ms:
+                raise ToolInputError(f"entry {position} end must be after its start")
+        normalized.append(
+            {"path": path, "start": start_ms, "end": end_ms, "position": position}
+        )
+    normalized.sort(key=lambda item: (item["start"], item["position"]))
+    if len({item["start"] for item in normalized}) != len(normalized):
+        raise ToolInputError("entries must have distinct start timestamps")
+    for item in normalized:
+        if not _is_url(item["path"]):
+            workspace.resolve(item["path"], must_exist=True)
+
+    previous = temporal_layers.timeline_summary(map_obj.project)
+    previous_state = previous["state"] if previous else None
+    first_start = normalized[0]["start"]
+    last_start = normalized[-1]["start"]
+    span = (last_start - first_start) if len(normalized) > 1 else 86_400_000
+    unit = granularity or temporal_layers.granularity_for_span(span)
+    if granularity is not None and unit not in temporal_layers.GRANULARITIES:
+        raise ToolInputError(
+            f"granularity must be one of {', '.join(temporal_layers.GRANULARITIES)}"
+        )
+
+    base_name = clean_layer_name(name)
+    used_names = {str(layer.get("name")) for layer in layers(map_obj)}
+    timeline: list[dict[str, Any]] = []
+    for index, item in enumerate(normalized):
+        next_start = normalized[index + 1]["start"] if index + 1 < len(normalized) else None
+        end = item["end"]
+        if end is None:
+            end = next_start if next_start is not None else temporal_layers.shift_time(
+                item["start"], unit, 1
+            )
+        candidate = f"{base_name} {temporal_layers.format_time(item['start'], unit)}"
+        layer_name = candidate
+        suffix = 2
+        while layer_name in used_names:
+            layer_name = f"{candidate} ({suffix})"
+            suffix += 1
+        used_names.add(layer_name)
+        layer_id = add_raster(
+            workspace,
+            map_obj,
+            item["path"],
+            layer_name,
+            bands=bands,
+            colormap=colormap,
+            rescale=rescale,
+            file_url=file_url,
+        )
+        layer = find_layer(map_obj, layer_id)
+        if layer is None:
+            raise ToolInputError(
+                f"the raster layer {layer_name!r} was not present after it was added"
+            )
+        metadata = layer.setdefault("metadata", {})
+        metadata[temporal_layers.TIME_SPAN_KEY] = temporal_layers.time_span(item["start"], end)
+        layer["visible"] = index == 0
+        timeline.append(
+            {
+                "path": item["path"],
+                "name": layer_name,
+                "layerId": layer_id,
+                "start": temporal_layers.format_time(item["start"], unit),
+                "end": temporal_layers.format_time(end, unit),
+                "timeSpan": metadata[temporal_layers.TIME_SPAN_KEY],
+            }
+        )
+
+    state = temporal_layers.merged_timeline_state(
+        map_obj.project,
+        speed=speed,
+        loop=loop,
+        autoplay=autoplay,
+        previous_state=previous_state,
+    )
+    if state is None:
+        raise ToolInputError("could not build the Time Slider state for the rasters")
+    map_obj.set_plugin_state(temporal_layers.TIME_SLIDER_PLUGIN, state, activate=True)
+    persist_map(map_obj, workspace)
+    return {
+        "status": "applied",
+        "layers": timeline,
+        "granularity": unit,
+        "timeRange": {
+            "start": state["startDate"],
+            "end": state["endDate"],
+        },
+        "plugin": temporal_layers.TIME_SLIDER_PLUGIN,
+        "pluginState": state,
+    }
+
+
+@locked
+def clear_timeline(workspace: Workspace, map_obj: Map) -> dict[str, Any]:
+    """Remove the Time Slider plugin and unbind temporal metadata from layers."""
+    unbound = 0
+    for layer in layers(map_obj):
+        metadata = layer.get("metadata")
+        removed = False
+        if isinstance(metadata, dict):
+            for key in (temporal_layers.TIME_SPAN_KEY, temporal_layers.TIME_BINDING_KEY):
+                if key in metadata:
+                    metadata.pop(key, None)
+                    removed = True
+        if "timeFilter" in layer:
+            layer.pop("timeFilter", None)
+            removed = True
+        if removed:
+            unbound += 1
+    map_obj.set_plugin_state(temporal_layers.TIME_SLIDER_PLUGIN, clear=True)
+    map_obj.set_plugin_state(temporal_layers.TIME_SLIDER_PLUGIN, activate=False)
+    plugins = map_obj.project.get("plugins")
+    if isinstance(plugins, dict):
+        positions = plugins.get("mapControlPositions")
+        if isinstance(positions, dict):
+            positions.pop(temporal_layers.TIME_SLIDER_PLUGIN, None)
+    persist_map(map_obj, workspace)
+    return {
+        "status": "applied",
+        "plugin": temporal_layers.TIME_SLIDER_PLUGIN,
+        "unboundLayers": unbound,
+    }
 
 
 @locked

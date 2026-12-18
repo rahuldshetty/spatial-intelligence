@@ -297,6 +297,50 @@ class DataPackTests(WorkspaceCase):
         self.assertEqual(described["id"], "openaerialmap")
         self.assertIn("search", described["capabilities"])
 
+    def test_stac_search_payload_omits_duplicate_assets_and_uses_filtered_total(self):
+        scene = {
+            "id": "S1",
+            "title": "S1",
+            "provider": "Earth Search",
+            "catalog": "earth-search",
+            "collection": "sentinel-2-l2a",
+            "datetime": "2026-01-01T00:00:00Z",
+            "sensor": "sentinel-2a",
+            "cloud_cover": 0,
+            "gsd": 10,
+            "bbox": [88.0, 21.0, 89.0, 22.0],
+            "thumbnail_url": None,
+            "asset_url": "https://example.com/TCI.tif",
+            "asset": "visual",
+            "bands": {
+                "green": "https://example.com/B03.tif",
+                "nir": "https://example.com/B08.tif",
+            },
+            "signed": False,
+            "scene_key": "stac:S1:abc",
+            "render": "cog",
+        }
+        tools = self.pack(STACSource())
+        with patch(
+            "spatial_intelligence.data_sources.providers.stac.stac.search_scenes",
+            return_value={
+                "catalog": "earth-search",
+                "matched": 10,
+                "filtered": 1,
+                "scenes": [scene],
+            },
+        ):
+            page = tools.get("search_data").callable(
+                "stac",
+                bbox=[88.0, 21.0, 89.0, 22.0],
+                filters={"collections": ["sentinel-2-l2a"]},
+            )
+
+        self.assertEqual(page["total"], 1)
+        dataset = page["datasets"][0]
+        self.assertNotIn("assets", dataset)
+        self.assertIn("green", dataset["properties"]["bands"])
+
     def test_search_and_add_open_aerial_map(self):
         meta = {
             "meta": {"found": "1"},

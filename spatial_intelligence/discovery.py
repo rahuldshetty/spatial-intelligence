@@ -60,6 +60,28 @@ CAPABILITIES: tuple[Capability, ...] = (
         ),
     ),
     Capability(
+        id="map.timeline",
+        title="Time Slider and temporal layers",
+        summary=(
+            "Find dated rasters and timestamped vector layers, bind them to "
+            "GeoLibre's Time Slider, and animate change over time."
+        ),
+        keywords=(
+            "timeline", "time slider", "temporal", "time series", "timeseries",
+            "date", "dates", "animate", "animation", "over time", "monitor",
+            "change", "rain", "rainfall", "precipitation", "ndvi", "imagery",
+            "raster", "vector", "timestamp", "remove timeline", "clear timeline",
+        ),
+        implementation="backend + GeoLibre Time Slider plugin",
+        geolibre_plugins=("Time Slider",),
+        tools=(
+            "temporal_inventory",
+            "add_temporal_rasters",
+            "add_temporal_layer",
+            "clear_timeline",
+        ),
+    ),
+    Capability(
         id="map.aoi",
         title="User-drawn AOIs",
         summary=(
@@ -92,12 +114,15 @@ CAPABILITIES: tuple[Capability, ...] = (
         id="raster.processing",
         title="Raster processing",
         summary=(
-            "Inspect and derive rasters: clip, reproject, rescale, spectral indices, "
-            "zonal statistics, terrain (hillshade/slope/aspect), vectorize, and COGs."
+            "Inspect and derive rasters: clip, reproject, rescale, spectral indices "
+            "(including MNDWI and calibrated offsets), cloud/class masking, mask "
+            "cleanup, zonal statistics, terrain (hillshade/slope/aspect), vectorize, "
+            "and COGs."
         ),
         keywords=(
             "raster", "imagery", "satellite", "clip", "reproject", "cog", "band",
-            "ndvi", "index", "zonal", "statistics", "hillshade", "slope", "aspect",
+            "ndvi", "ndwi", "mndwi", "index", "water", "cloud", "scl", "mask",
+            "morphology", "sieve", "zonal", "statistics", "hillshade", "slope", "aspect",
             "terrain", "dem", "elevation", "polygonize", "vectorize", "composite", "stretch",
             "remote", "url", "cog", "window", "subset", "contour", "isolines",
             "skimage", "filter", "morphology", "segmentation",
@@ -112,6 +137,9 @@ CAPABILITIES: tuple[Capability, ...] = (
             "band_math",
             "to_cog",
             "spectral_index",
+            "mask_classes",
+            "clean_mask",
+            "threshold",
             "zonal_stats",
             "hillshade",
             "slope",

@@ -70,6 +70,7 @@ SPECTRAL_INDICES: dict[str, tuple[str, ...]] = {
     "ndvi": ("nir", "red"),
     "gndvi": ("nir", "green"),
     "ndwi": ("green", "nir"),
+    "mndwi": ("green", "swir16"),
     "ndmi": ("nir", "swir16"),
     "ndbi": ("swir16", "nir"),
     "nbr": ("nir", "swir22"),
@@ -669,6 +670,255 @@ def polygonize(
     return _write_vector(workspace, out, frame)
 
 
+def threshold(
+    workspace: Workspace,
+    path: str,
+    out: str,
+    *,
+    min_value: float | None = None,
+    max_value: float | None = None,
+    band: int = 1,
+    inside: int = 1,
+    outside: int | None = None,
+) -> Path:
+    """Write a uint8 mask for pixels inside an inclusive value range.
+
+    With the default ``outside=None`` the outside pixels are nodata, so
+    :func:`polygonize` returns only the inside regions.
+    """
+    if min_value is None and max_value is None:
+        raise ToolInputError("pass min_value, max_value, or both")
+    if min_value is not None and max_value is not None and min_value > max_value:
+        raise ToolInputError("min_value must not exceed max_value")
+    if not 0 <= int(inside) <= 255:
+        raise ToolInputError("inside must be a byte value (0-255)")
+    if outside is not None and not 0 <= int(outside) <= 255:
+        raise ToolInputError("outside must be a byte value (0-255)")
+    if outside is None and int(inside) == 0:
+        raise ToolInputError("inside cannot be 0 when outside is nodata")
+    outside_value = 0 if outside is None else int(outside)
+    dst = _target(workspace, out)
+    with _source(workspace, path, whole=True) as src:
+        _check_bands(src, {"band": band})
+        values = src.read(band, masked=True).astype("float64")
+        valid = ~np.ma.getmaskarray(values) & np.isfinite(np.ma.getdata(values))
+        data = np.ma.getdata(values)
+        selected = valid
+        if min_value is not None:
+            selected = selected & (data >= min_value)
+        if max_value is not None:
+            selected = selected & (data <= max_value)
+        mask = np.full(data.shape, outside_value, dtype="uint8")
+        mask[selected] = int(inside)
+        profile = src.profile.copy()
+        profile.update(
+            dtype="uint8",
+            count=1,
+            nodata=outside_value if outside is None else None,
+            compress="deflate",
+        )
+        with rasterio.open(dst, "w", **profile) as ds:
+            ds.write(mask, 1)
+    return dst
+
+
+def _disk(radius: int) -> np.ndarray:
+    axis = np.arange(-radius, radius + 1)
+    yy, xx = np.meshgrid(axis, axis, indexing="ij")
+    return (xx * xx + yy * yy) <= radius * radius
+
+
+def _pixel_area_m2(src: rasterio.DatasetReader) -> float:
+    det = abs(src.transform.a * src.transform.e - src.transform.b * src.transform.d)
+    if src.crs is None:
+        return det
+    if src.crs.is_geographic:
+        center_lat = src.transform.f + src.transform.e * src.height / 2.0
+        return det * (111319.49079327358**2) * max(
+            abs(math.cos(math.radians(center_lat))), 1e-12
+        )
+    from pyproj import CRS  # noqa: PLC0415
+
+    crs = CRS.from_wkt(src.crs.to_wkt())
+    axes = crs.axis_info
+    factor = float(axes[0].unit_conversion_factor) if axes else 1.0
+    return det * factor * factor
+
+
+def _classes_on_grid(
+    src: rasterio.DatasetReader,
+    workspace: Workspace,
+    classes_path: str,
+    band: int,
+) -> np.ndarray:
+    from rasterio.enums import Resampling  # noqa: PLC0415
+
+    with _source(workspace, classes_path, whole=True) as other:
+        _check_bands(other, {"classes": band})
+        values = other.read(band, masked=True).astype("float32")
+        if _same_grid(src, other):
+            return values.filled(np.nan)
+        source = values.filled(np.nan)
+        destination = np.full((src.height, src.width), np.nan, dtype="float32")
+        try:
+            warp.reproject(
+                source=source,
+                destination=destination,
+                src_transform=other.transform,
+                src_crs=other.crs,
+                src_nodata=np.nan,
+                dst_transform=src.transform,
+                dst_crs=src.crs,
+                dst_nodata=np.nan,
+                resampling=Resampling.nearest,
+            )
+        except Exception as exc:  # noqa: BLE001 - report a broken alignment
+            raise ToolInputError(
+                f"could not align classes raster {classes_path!r} to the base grid: {exc}"
+            ) from exc
+        return destination
+
+
+def mask_classes(
+    workspace: Workspace,
+    path: str,
+    classes_path: str,
+    out: str,
+    classes: Sequence[int],
+    band: int = 1,
+    classes_band: int = 1,
+    dilate_px: int = 0,
+) -> Path:
+    """Set pixels whose class is in ``classes`` to nodata.
+
+    ``classes_path`` may have a different grid (for example a 20 m Sentinel-2
+    SCL band applied to a 10 m index); it is nearest-neighbor resampled to
+    ``path``'s grid. Pixels with a missing class value are also masked.
+    ``dilate_px`` optionally expands the masked classes by that many pixels.
+    """
+    try:
+        excluded = [int(value) for value in classes]
+    except (TypeError, ValueError) as exc:
+        raise ToolInputError("classes must be integers") from exc
+    if not excluded:
+        raise ToolInputError("classes must not be empty")
+    if int(dilate_px) != dilate_px or dilate_px < 0:
+        raise ToolInputError("dilate_px must be a non-negative integer")
+
+    dst = _target(workspace, out)
+    with _source(workspace, path, whole=True) as src:
+        _check_bands(src, {"band": band})
+        arr = src.read(band, masked=True)
+        classes_grid = _classes_on_grid(src, workspace, classes_path, classes_band)
+        rounded = np.rint(classes_grid).astype(np.int64, copy=False)
+        masked = ~np.isfinite(classes_grid) | np.isin(rounded, excluded)
+        if dilate_px:
+            from scipy import ndimage  # noqa: PLC0415
+
+            masked = ndimage.binary_dilation(
+                masked, structure=np.ones((3, 3), dtype=bool), iterations=int(dilate_px)
+            )
+
+        data = np.ma.getdata(arr)
+        valid = ~np.ma.getmaskarray(arr) & np.isfinite(data)
+        keep = valid & ~masked
+        nodata = src.nodata
+        if nodata is None:
+            nodata = float("nan") if np.issubdtype(arr.dtype, np.floating) else 0
+        out_data = data.copy()
+        out_data[~keep] = nodata
+        profile = src.profile.copy()
+        profile.pop("blockxsize", None)
+        profile.pop("blockysize", None)
+        profile.update(
+            driver="GTiff",
+            dtype=src.dtypes[band - 1],
+            count=1,
+            nodata=nodata,
+            compress="deflate",
+        )
+        with rasterio.open(dst, "w", **profile) as result:
+            result.write(out_data, 1)
+    return dst
+
+
+def clean_mask(
+    workspace: Workspace,
+    path: str,
+    out: str,
+    band: int = 1,
+    min_area_ha: float = 0.0,
+    open_radius_px: int = 0,
+    close_radius_px: int = 0,
+    fill_holes: bool = False,
+) -> Path:
+    """Remove small foreground components and noise from a binary mask.
+
+    Nonzero valid pixels are foreground; the output is uint8 with foreground 1
+    and nodata 0. A disk-shaped morphological open/close is applied when its
+    radius is positive; ``min_area_ha`` then drops connected components smaller
+    than that area using the raster's pixel area.
+    """
+    for name, value in (
+        ("min_area_ha", min_area_ha),
+        ("open_radius_px", open_radius_px),
+        ("close_radius_px", close_radius_px),
+    ):
+        if not isinstance(value, (int, float)) or not math.isfinite(value) or value < 0:
+            raise ToolInputError(f"{name} must be a non-negative finite number")
+    for name, value in (
+        ("open_radius_px", open_radius_px),
+        ("close_radius_px", close_radius_px),
+    ):
+        if int(value) != value:
+            raise ToolInputError(f"{name} must be an integer")
+
+    dst = _target(workspace, out)
+    with _source(workspace, path, whole=True) as src:
+        _check_bands(src, {"band": band})
+        arr = src.read(band, masked=True)
+        data = np.ma.getdata(arr)
+        foreground = (
+            ~np.ma.getmaskarray(arr) & np.isfinite(data) & (data != 0)
+        )
+        if open_radius_px or close_radius_px or fill_holes or min_area_ha:
+            from scipy import ndimage  # noqa: PLC0415
+
+            if open_radius_px:
+                foreground = ndimage.binary_opening(
+                    foreground, structure=_disk(int(open_radius_px))
+                )
+            if close_radius_px:
+                foreground = ndimage.binary_closing(
+                    foreground, structure=_disk(int(close_radius_px))
+                )
+            if fill_holes:
+                foreground = ndimage.binary_fill_holes(foreground)
+            if min_area_ha:
+                pixel_area = _pixel_area_m2(src)
+                min_pixels = max(1, math.ceil(min_area_ha * 10_000 / pixel_area))
+                labels, count = ndimage.label(foreground)
+                if count:
+                    sizes = np.bincount(labels.ravel())
+                    keep = sizes >= min_pixels
+                    keep[0] = False
+                    foreground = keep[labels]
+
+        profile = src.profile.copy()
+        profile.pop("blockxsize", None)
+        profile.pop("blockysize", None)
+        profile.update(
+            driver="GTiff",
+            dtype="uint8",
+            count=1,
+            nodata=0,
+            compress="deflate",
+        )
+        with rasterio.open(dst, "w", **profile) as result:
+            result.write(np.where(foreground, 1, 0).astype("uint8"), 1)
+    return dst
+
+
 def spectral_index(
     workspace: Workspace,
     path: str,
@@ -677,6 +927,7 @@ def spectral_index(
     bands: dict[str, int | str] | None = None,
     scale: float = 1.0,
     L: float = 0.5,
+    offset: float = 0.0,
 ) -> Path:
     """Compute a named spectral index into a float32 raster.
 
@@ -687,12 +938,14 @@ def spectral_index(
     catalogs publish imagery, one COG per band. Sources may be mixed. Every band
     read from a separate file must share the reference raster's grid and CRS.
 
-    ``scale`` divides every band first, which matters for the indices with an
-    additive term: a Sentinel-2 L2A COG holds reflectance scaled by 10000, so
-    ``scale=10000`` is what makes EVI and SAVI correct (a normalized difference is
-    unaffected). ``L`` is SAVI's soil-brightness constant. Invalid pixels — a
-    masked source pixel, or a division that cannot be evaluated — become
-    ``nodata``.
+    Values are ``(band + offset) / scale``. ``scale`` matters for indices with
+    an additive term, and ``offset`` matters for all normalized differences.
+    Check the product's raster metadata before choosing them: Earth Search
+    Sentinel-2 COGs typically use ``scale=10000, offset=0``; apply
+    ``offset=-1000`` only when the product declares a baseline 04.00+ BOA
+    additive offset. ``L`` is
+    SAVI's soil-brightness constant. Invalid pixels — a masked source pixel, or
+    a division that cannot be evaluated — become ``nodata``.
     """
     key = str(index).strip().lower()
     required = SPECTRAL_INDICES.get(key)
@@ -710,6 +963,8 @@ def spectral_index(
         )
     if not isinstance(scale, (int, float)) or not math.isfinite(scale) or scale == 0:
         raise ToolInputError("scale must be a non-zero finite number")
+    if not isinstance(offset, (int, float)) or not math.isfinite(offset):
+        raise ToolInputError("offset must be a finite number")
 
     dst = _target(workspace, out)
     with _source(workspace, path, whole=True) as src:
@@ -734,7 +989,7 @@ def spectral_index(
                 number = int(reference)
                 _check_bands(src, {name: number})
                 array = src.read(number, masked=True).astype("float64")
-            values[name] = array.filled(np.nan) / scale
+            values[name] = (array.filled(np.nan) + offset) / scale
             invalid |= np.ma.getmaskarray(array)
         with np.errstate(divide="ignore", invalid="ignore"):
             result = np.asarray(_index_formula(key, values, L), dtype="float64")
@@ -754,6 +1009,9 @@ def _index_formula(index: str, values: dict[str, np.ndarray], L: float) -> np.nd
     if index == "ndwi":
         green, nir = values["green"], values["nir"]
         return (green - nir) / (green + nir)
+    if index == "mndwi":
+        green, swir = values["green"], values["swir16"]
+        return (green - swir) / (green + swir)
     if index == "ndmi":
         nir, swir = values["nir"], values["swir16"]
         return (nir - swir) / (nir + swir)
@@ -1223,12 +1481,14 @@ __all__ = [
     "ZONAL_STATS",
     "aspect",
     "band_math",
+    "clean_mask",
     "clip",
     "compose_rgb",
     "contour",
     "gdal_translate",
     "hillshade",
     "looks_cog",
+    "mask_classes",
     "polygonize",
     "raster_info",
     "raster_stats",
@@ -1237,6 +1497,7 @@ __all__ = [
     "sample_point",
     "slope",
     "spectral_index",
+    "threshold",
     "to_cog",
     "to_cog_if_needed",
     "zonal_stats",

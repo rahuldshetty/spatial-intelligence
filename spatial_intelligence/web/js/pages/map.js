@@ -30,6 +30,8 @@ let mapReady = false;
 let lastRemoteProject = null;
 let mapSeq = 0;
 let lastSentSeq = 0;
+let pendingEchoSeq = null;
+let lastPostedProject = null;
 let listening = false;
 
 export function mountMap() {
@@ -55,6 +57,8 @@ export function syncMap() {
     lastRemoteProject = null;
     mapSeq = 0;
     lastSentSeq = 0;
+    pendingEchoSeq = null;
+    lastPostedProject = null;
     iframeWorkspace = state.active_workspace;
   }
 
@@ -98,10 +102,29 @@ function postProject() {
   if (lastRemoteProject && sameProject(state.map_project, lastRemoteProject)) return;
   mapSeq += 1;
   lastSentSeq = mapSeq;
+  pendingEchoSeq = mapSeq;
+  lastPostedProject = state.map_project;
   iframe.contentWindow.postMessage(
     { type: "geolibre:load-project", seq: mapSeq, project: state.map_project },
     target
   );
+}
+
+function pluginCount(project) {
+  const plugins = project && project.plugins;
+  if (!plugins || typeof plugins !== "object") return 0;
+  const active = Array.isArray(plugins.activePluginIds) ? plugins.activePluginIds.length : 0;
+  const settings =
+    plugins.settings && typeof plugins.settings === "object"
+      ? Object.keys(plugins.settings).length
+      : 0;
+  return active + settings;
+}
+
+// GeoLibre restores lazy plugins after loadProject and echoes state before they
+// are active. Pushing that transient echo would strip saved plugin settings.
+function dropsPlugins(sent, received) {
+  return pluginCount(sent) > 0 && pluginCount(received) === 0;
 }
 
 function attachBridge() {
@@ -128,6 +151,22 @@ function attachBridge() {
       if (lastSentSeq === 0) return;
       const seq = typeof data.seq === "number" ? data.seq : null;
       if (seq !== null && seq < lastSentSeq) return;
+      if (pendingEchoSeq !== null && seq === pendingEchoSeq) {
+        pendingEchoSeq = null;
+        if (dropsPlugins(lastPostedProject, data.project)) return;
+        if (sameProject(data.project, lastPostedProject)) {
+          lastRemoteProject = data.project;
+          state.map_project = data.project;
+          return;
+        }
+      }
+      if (data.project) {
+        if (sameProject(withoutSliderClock(lastRemoteProject), withoutSliderClock(data.project))) {
+          lastRemoteProject = data.project;
+          state.map_project = data.project;
+          return;
+        }
+      }
       lastRemoteProject = data.project;
       // Track app-initiated edits (pan/zoom/layer edits) in the local project
       // too. Otherwise the next shell render posts the stale project back and
@@ -174,7 +213,21 @@ function canonical(value) {
   return value;
 }
 
-function sameProject(a, b) {
-  if (a == null || b == null) return a === b;
-  return JSON.stringify(canonical(a)) === JSON.stringify(canonical(b));
-}
+ function sameProject(a, b) {
+   if (a == null || b == null) return a === b;
+   return JSON.stringify(canonical(a)) === JSON.stringify(canonical(b));
+ }
+
+ function withoutSliderClock(project) {
+   const plugins = project && project.plugins;
+   const slider = plugins && plugins.settings && plugins.settings["maplibre-gl-time-slider"];
+   if (!slider || typeof slider !== "object" || !("currentDate" in slider)) return project;
+   const { currentDate: _currentDate, ...rest } = slider;
+   return {
+     ...project,
+     plugins: {
+       ...plugins,
+       settings: { ...plugins.settings, "maplibre-gl-time-slider": rest },
+     },
+   };
+ }

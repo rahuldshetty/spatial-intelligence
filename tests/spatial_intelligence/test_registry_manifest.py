@@ -59,10 +59,10 @@ EXPECTED_CATEGORY_COUNTS = {
     "detection": 1,
     "files": 6,
     "interaction": 1,
-    "layers": 25,
+    "layers": 29,
     "plan": 6,
     "python": 4,
-    "raster": 17,
+    "raster": 20,
     "search": 1,
     "segmentation": 1,
     "skills": 1,
@@ -95,7 +95,7 @@ class ManifestTestCase(unittest.TestCase):
 
 class ManifestTests(ManifestTestCase):
     def test_every_tool_is_registered_with_a_category(self):
-        self.assertEqual(len(self.registry), 104)
+        self.assertEqual(len(self.registry), 111)
         counted = {
             category: len(names)
             for category, names in self.registry.categories().items()
@@ -158,7 +158,7 @@ class ManifestTests(ManifestTestCase):
 
     def test_implemented_tools_exclude_foreign_ones(self):
         implemented = {spec.name for spec in self.registry.implemented()}
-        self.assertEqual(len(implemented), 96)
+        self.assertEqual(len(implemented), 103)
         self.assertNotIn(TOOL_SEARCH_NAME, implemented)
         for name in PLAN_TOOL_NAMES:
             self.assertNotIn(name, implemented)
@@ -240,6 +240,12 @@ EXPECTED_CAPABILITY_TOOLS: dict[str, tuple[str, ...]] = {
         "style_layer",
         "fit_bounds",
     ),
+    "map.timeline": (
+        "temporal_inventory",
+        "add_temporal_rasters",
+        "add_temporal_layer",
+        "clear_timeline",
+    ),
     "raster.processing": (
         "raster_info",
         "raster_stats",
@@ -249,6 +255,9 @@ EXPECTED_CAPABILITY_TOOLS: dict[str, tuple[str, ...]] = {
         "band_math",
         "to_cog",
         "spectral_index",
+        "mask_classes",
+        "clean_mask",
+        "threshold",
         "zonal_stats",
         "hillshade",
         "slope",

@@ -8,6 +8,7 @@ import os
 import tempfile
 import unittest
 
+from pydantic_ai.exceptions import ModelHTTPError
 from pydantic_ai.messages import ToolCallPart
 from PIL import Image
 from starlette.testclient import TestClient
@@ -23,7 +24,7 @@ from spatial_intelligence.server.app import create_app
 from spatial_intelligence.session.app_state import AppState
 from spatial_intelligence.workspace import Workspace
 
-from .support import scripted
+from .support import Fails, TurnScript, scripted
 
 
 class ReportStoreTests(unittest.TestCase):
@@ -293,6 +294,33 @@ class ReportAgentTests(unittest.TestCase):
         else:
             os.environ["GEOAI_HOME"] = self._previous_home
         self._tmp.cleanup()
+
+    def test_report_agent_retries_after_read_only_python_failure(self):
+        self.assertTrue(self.state.stop_worker(30))
+        script = TurnScript(
+            ToolCallPart("run_python", {"code": "print('ok')"}),
+            Fails(ModelHTTPError(503, "test-model")),
+            final="Report drafted after retry.",
+        )
+        self.state = AppState(
+            settings={
+                "model": script.model,
+                "theme": "light",
+                "dangerous_mode": False,
+                "max_retries": 2,
+                "record_agent_steps": True,
+            },
+            worker=True,
+        )
+        self.state.open_workspace("report-agent-retry")
+        report = self.state.report_create("Retry report", brief="Draft it")
+        self.state.report_chat_submit(report["id"], "Draft this report")
+        self.assertTrue(self.state.runs.wait_idle(60))
+        chat = self.state.reports.chat(report["id"])
+
+        self.assertEqual(chat["turns"][-1]["status"], "done")
+        self.assertEqual(chat["turns"][-1]["output"], "Report drafted after retry.")
+        self.assertEqual(script.requests, 3)
 
     def test_report_chat_runs_the_report_agent_and_persists_the_turn(self):
         report = self.state.report_create("Agent report", brief="Draft it")

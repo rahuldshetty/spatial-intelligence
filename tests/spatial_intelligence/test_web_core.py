@@ -1359,11 +1359,25 @@ await scenario("map", async () => {
     project: { layers: [{ id: "a" }], view: { center: [0, 0] } },
   });
   await tick();
+  eq("map.ignores_exact_load_echo", fetchCalls.filter((call) => call.url === "/api/map/project").length, 0);
+  eq(
+    "map.tracks_exact_echo",
+    store.state.map_project,
+    { layers: [{ id: "a" }], view: { center: [0, 0] } }
+  );
+
+  fetchCalls.length = 0;
+  sendMessage(ORIGIN, iframe.contentWindow, {
+    type: "geolibre:state",
+    seq: 2,
+    project: { layers: [{ id: "a" }], view: { center: [1, 1] } },
+  });
+  await tick();
   eq("map.persists_child_state", fetchCalls.filter((call) => call.url === "/api/map/project").length, 1);
   eq(
     "map.tracks_child_state",
     store.state.map_project,
-    { layers: [{ id: "a" }], view: { center: [0, 0] } }
+    { layers: [{ id: "a" }], view: { center: [1, 1] } }
   );
   map.syncMap();
   eq("map.suppresses_echo", posted.length, 0);
@@ -1432,6 +1446,118 @@ await scenario("map", async () => {
     layers: [{ id: "ws3" }],
   });
   eq("map.keeps_new_workspace_revision", store.state.map_revision, 0);
+
+  fetchResponder = () => ({
+    ok: true,
+    status: 200,
+    statusText: "OK",
+    json: async () => ({ accepted: true, workspace: "ws4", revision: 1 }),
+  });
+  store.state.active_workspace = "ws4";
+  store.state.map_revision = 0;
+  store.state.map_project = {
+    view: { center: [2, 2] },
+    layers: [{ id: "p" }],
+    plugins: {
+      manifestUrls: [],
+      activePluginIds: ["maplibre-gl-time-slider"],
+      mapControlPositions: {},
+      settings: { "maplibre-gl-time-slider": { interval: 1 } },
+    },
+  };
+  posted.length = 0;
+  fetchCalls.length = 0;
+  map.syncMap();
+  const frame4 = document.querySelectorAll("iframe")[0];
+  sendMessage(ORIGIN, frame4.contentWindow, { type: "geolibre:ready", version: "1.2" });
+  await tick();
+  eq("map.posts_plugin_project", posted.length, 1);
+  const seq4 = posted[0].message.seq;
+
+  sendMessage(ORIGIN, frame4.contentWindow, {
+    type: "geolibre:state",
+    seq: seq4,
+    project: {
+      view: { center: [2, 2] },
+      layers: [{ id: "p" }],
+      plugins: { manifestUrls: [], activePluginIds: [], mapControlPositions: {}, settings: {} },
+    },
+  });
+  await tick();
+  eq("map.ignores_transient_plugin_drop", fetchCalls.filter((call) => call.url === "/api/map/project").length, 0);
+  eq(
+    "map.keeps_sent_plugin_project",
+    store.state.map_project.plugins.activePluginIds,
+    ["maplibre-gl-time-slider"]
+  );
+
+  fetchCalls.length = 0;
+  sendMessage(ORIGIN, frame4.contentWindow, {
+    type: "geolibre:state",
+    seq: seq4,
+    project: {
+      view: { center: [3, 3] },
+      layers: [{ id: "p" }],
+      plugins: {
+        manifestUrls: [],
+        activePluginIds: ["maplibre-gl-time-slider"],
+        mapControlPositions: {},
+        settings: { "maplibre-gl-time-slider": { interval: 1 } },
+      },
+    },
+  });
+  await tick();
+  eq("map.persists_restored_plugin_state", fetchCalls.filter((call) => call.url === "/api/map/project").length, 1);
+  eq(
+    "map.tracks_restored_plugin_state",
+    store.state.map_project.plugins.activePluginIds,
+    ["maplibre-gl-time-slider"]
+  );
+
+  fetchCalls.length = 0;
+  sendMessage(ORIGIN, frame4.contentWindow, {
+    type: "geolibre:state",
+    seq: seq4,
+    project: {
+      view: { center: [3, 3] },
+      layers: [{ id: "p" }],
+      plugins: {
+        manifestUrls: [],
+        activePluginIds: ["maplibre-gl-time-slider"],
+        mapControlPositions: {},
+        settings: {
+          "maplibre-gl-time-slider": { interval: 1, currentDate: "2020-01-01T00:00:00.000Z" },
+        },
+      },
+    },
+  });
+  await tick();
+  eq("map.skips_slider_clock_only_push", fetchCalls.filter((call) => call.url === "/api/map/project").length, 0);
+  eq(
+    "map.tracks_slider_clock",
+    store.state.map_project.plugins.settings["maplibre-gl-time-slider"].currentDate,
+    "2020-01-01T00:00:00.000Z"
+  );
+
+  fetchCalls.length = 0;
+  sendMessage(ORIGIN, frame4.contentWindow, {
+    type: "geolibre:state",
+    seq: seq4,
+    project: {
+      view: { center: [4, 4] },
+      layers: [{ id: "p" }],
+      plugins: {
+        manifestUrls: [],
+        activePluginIds: ["maplibre-gl-time-slider"],
+        mapControlPositions: {},
+        settings: {
+          "maplibre-gl-time-slider": { interval: 1, currentDate: "2021-01-01T00:00:00.000Z" },
+        },
+      },
+    },
+  });
+  await tick();
+  eq("map.persists_other_state_changes", fetchCalls.filter((call) => call.url === "/api/map/project").length, 1);
 });
 
 await scenario("scroll", async () => {

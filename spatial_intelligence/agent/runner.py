@@ -12,6 +12,7 @@ import re
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 from pydantic_ai import (
     Agent,
@@ -187,6 +188,7 @@ class RunnerHooks:
     record_tool_result: Callable[[dict, dict], None]
     record_agent_response: Callable[[str, str], None]
     mark_tool_waiting: Callable[[str], None]
+    state_version: Callable[[], Any] | None = None
 
 
 class PromptRunner:
@@ -289,6 +291,10 @@ class PromptRunner:
                         step.get("type") == "tool_result"
                         and step.get("outcome") == "success"
                         and not hooks.registry.replay_safe(step.get("name"))
+                        and not (
+                            step.get("name") == "run_python"
+                            and hooks.state_version is not None
+                        )
                     ):
                         attempt_changed_state = True
                 if (
@@ -312,6 +318,7 @@ class PromptRunner:
 
         for attempt in range(1, max_attempts + 1):
             attempt_changed_state = False
+            attempt_state = hooks.state_version() if hooks.state_version is not None else None
             if attempt > 1 and plan_store is not None:
                 await plan_store.set_items(initial_plan_items)
             try:
@@ -357,6 +364,15 @@ class PromptRunner:
                     self._finish_trace(cell_id, status="stopped", error=stopped)
                     return RunOutcome(status="stopped", error=stopped)
                 last_error = exc
+                if (
+                    not attempt_changed_state
+                    and attempt_state is not None
+                    and hooks.state_version is not None
+                ):
+                    try:
+                        attempt_changed_state = hooks.state_version() != attempt_state
+                    except Exception:  # noqa: BLE001 - unknown state cannot be replayed safely
+                        attempt_changed_state = True
                 transient = is_transient_run_error(exc)
                 retry_block_reason = (
                     "automatic replay was skipped because a tool changed the "

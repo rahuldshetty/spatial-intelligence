@@ -747,6 +747,44 @@ class TransientFailureTests(SessionTestCase):
         notes = [step.get("content", "") for step in cell["trace"] if step["type"] == "text"]
         self.assertTrue(any("Retrying" in note for note in notes), notes)
 
+    def test_a_failure_after_read_only_run_python_is_retried(self):
+        script = TurnScript(
+            ToolCallPart("run_python", {"code": "print(6 * 7)"}),
+            Fails(ModelHTTPError(503, "test-model")),
+            final="Recovered after read-only Python.",
+        )
+        state = self.start(script.model)
+        cell_id = state.add_cell("prompt", "compute")["cells"][-1]["id"]
+
+        state.run_cell(cell_id)
+        cell = self.wait_for_status(state, cell_id, TERMINAL_STATUSES)
+
+        self.assertEqual(cell["status"], "done")
+        self.assertEqual(cell["outputs"][0]["text"], "Recovered after read-only Python.")
+        self.assertEqual(script.requests, 3)
+
+    def test_a_failure_after_run_python_write_is_not_replayed(self):
+        script = TurnScript(
+            ToolCallPart(
+                "run_python",
+                {"code": "ws.write_text('results/kept.txt', 'kept')"},
+            ),
+            Fails(ModelHTTPError(503, "test-model")),
+            final="this attempt must never run",
+        )
+        state = self.start(script.model)
+        cell_id = state.add_cell("prompt", "write a note")["cells"][-1]["id"]
+
+        state.run_cell(cell_id)
+        cell = self.wait_for_status(state, cell_id, TERMINAL_STATUSES)
+
+        self.assertEqual(cell["status"], "error")
+        self.assertIn("automatic replay was skipped", cell["outputs"][0]["evalue"])
+        self.assertEqual(
+            (self.workspace_root / "results" / "kept.txt").read_text(encoding="utf-8"),
+            "kept",
+        )
+
     def test_a_failure_after_a_successful_write_is_not_replayed(self):
         script = TurnScript(
             ToolCallPart("search_tools", {"queries": ["write a file"]}),

@@ -242,6 +242,9 @@ class VectorPack:
 
         For an ``EPSG:4326`` layer that is degrees (0.0001 ≈ 11 m at the equator),
         so reproject to a projected CRS first when the tolerance should mean meters.
+        For map/display layers from polygonize, simplify before dissolve and pass
+        ``preserve_topology=False``; preserving topology on large multipolygons is
+        several times slower.
         """
         written = vector.simplify(self._rt.workspace, path, out, tolerance, preserve_topology, layer)
         return self._rt.record_artifact(written)

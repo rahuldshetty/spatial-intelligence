@@ -342,6 +342,12 @@ class SceneSearchTests(StacTestCase):
         self.assertEqual(payload["datetime"], "2026-08-26T00:00:00Z/2026-09-25T23:59:59Z")
         self.assertNotIn("query", payload)
 
+    def test_cloud_queries_request_full_pages_so_small_limit_does_not_miss_clear_scenes(self):
+        _, transport = self.search(search_body([]), limit=10, cloud_max=30)
+
+        payload = transport.requests_to(EARTH_SEARCH_SEARCH_URL)[0]["json"]
+        self.assertEqual(payload["limit"], stac.MAX_PAGE_LIMIT)
+
     def test_cloud_sort_filters_and_keeps_scenes_with_no_cloud_property(self):
         body = search_body(
             [
@@ -358,7 +364,9 @@ class SceneSearchTests(StacTestCase):
         # so it follows the ones that can, while cloud_max keeps it as a
         # candidate rather than dropping it.
         self.assertEqual([scene["id"] for scene in unfiltered["scenes"]], ["clear", "cloudy", "unknown"])
+        self.assertEqual(unfiltered["filtered"], 3)
         self.assertEqual([scene["id"] for scene in filtered["scenes"]], ["clear", "unknown"])
+        self.assertEqual(filtered["filtered"], 2)
 
     def test_date_sort_is_newest_first(self):
         body = search_body(

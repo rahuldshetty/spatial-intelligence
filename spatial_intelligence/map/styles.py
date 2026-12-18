@@ -26,6 +26,7 @@ nothing.
 
 from __future__ import annotations
 
+import math
 from difflib import get_close_matches
 from typing import Any, Iterable
 
@@ -141,11 +142,14 @@ def normalize(style: dict[str, Any]) -> dict[str, Any]:
         elif key in ALIASES:
             target = ALIASES[key]
             if target.startswith(_LABEL_PREFIX):
-                labels[target[len(_LABEL_PREFIX) :]] = value
+                label_key = target[len(_LABEL_PREFIX) :]
+                labels[label_key] = _coerce_value(
+                    label_key, value, DEFAULT_LABELS, scope="label "
+                )
             else:
-                normalized[target] = value
+                normalized[target] = _coerce_value(target, value, DEFAULT_LAYER_STYLE)
         elif key in STYLE_KEYS:
-            normalized[key] = value
+            normalized[key] = _coerce_value(key, value, DEFAULT_LAYER_STYLE)
         else:
             unknown.append(key)
     if labels:
@@ -246,7 +250,41 @@ def _normalize_labels(value: Any) -> dict[str, Any]:
     unknown = [key for key in value if key not in LABEL_KEYS]
     if unknown:
         raise ToolInputError(_unknown_keys_message(unknown, labels=True))
-    return dict(value)
+    return {
+        key: _coerce_value(key, item, DEFAULT_LABELS, scope="label ")
+        for key, item in value.items()
+    }
+
+
+def _coerce_value(key: str, value: Any, defaults: dict[str, Any], *, scope: str = "") -> Any:
+    """Coerce JSON scalar strings to the type the GeoLibre style schema expects."""
+    template = defaults.get(key)
+    if isinstance(template, bool):
+        if isinstance(value, bool):
+            return value
+        if isinstance(value, str) and value.strip().lower() in {"true", "false"}:
+            return value.strip().lower() == "true"
+        raise ToolInputError(f"{scope}{key} must be a boolean, got {value!r}")
+    if isinstance(template, (int, float)) and not isinstance(template, bool):
+        if isinstance(value, bool):
+            raise ToolInputError(f"{scope}{key} must be a number, got {value!r}")
+        if isinstance(value, (int, float)):
+            number = float(value)
+        elif isinstance(value, str):
+            try:
+                number = float(value.strip())
+            except ValueError as exc:
+                raise ToolInputError(
+                    f"{scope}{key} must be a number, got {value!r}"
+                ) from exc
+        else:
+            raise ToolInputError(f"{scope}{key} must be a number, got {value!r}")
+        if not math.isfinite(number):
+            raise ToolInputError(f"{scope}{key} must be a finite number, got {value!r}")
+        if isinstance(template, int) and number.is_integer():
+            return int(number)
+        return number
+    return value
 
 
 def _unknown_keys_message(unknown: Iterable[str], *, labels: bool = False) -> str:

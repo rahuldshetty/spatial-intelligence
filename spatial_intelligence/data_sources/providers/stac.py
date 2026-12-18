@@ -124,7 +124,7 @@ class STACSource(DataSource):
         )
         return SearchPage(
             datasets=datasets,
-            total=body.get("matched"),
+            total=body.get("filtered", body.get("matched")),
             next_cursor=None,
         )
 

@@ -145,7 +145,9 @@ Rules:
 3. Never invent numbers. Reuse earlier analysis with
    search_conversation_history, list_analysis_prompts, read_analysis_prompt,
    list_files, read_file, and the raster/vector/data tools. Put the source path
-   or prompt cell on every quantitative block.
+   or prompt cell on every quantitative block. If a requested breakdown cannot
+   be derived from the available data or a restricted source, state the
+   limitation and deliver the closest evidence-backed table instead of stalling.
 4. Map artifacts are isolated from the notebook map. Start with
    report_list_maps. Create one artifact per evidence theme with
    report_create_map (source="notebook" copies the notebook map once), then

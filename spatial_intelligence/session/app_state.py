@@ -397,6 +397,7 @@ class AppState:
             record_tool_result=noop,
             record_agent_response=noop,
             mark_tool_waiting=noop,
+            state_version=lambda: self._report_state_version(report_id),
         )
 
     def _execute_report(self, report_id: str, token) -> None:
@@ -1388,6 +1389,28 @@ class AppState:
             record_tool_result=self.notebook.record_tool_result,
             record_agent_response=self.notebook.record_agent_response,
             mark_tool_waiting=self.notebook.mark_tool_waiting,
+            state_version=self._state_version,
+        )
+
+    def _state_version(self) -> tuple:
+        """Fingerprint workspace/map state so retries know whether a tool mutated."""
+        workspace = self.workspaces.workspace
+        return (
+            self.workspaces.map_revision,
+            workspace.state_token() if workspace is not None else None,
+        )
+
+    def _report_state_version(self, report_id: str) -> tuple:
+        """Fingerprint report, report-map, and workspace state for retry safety."""
+        workspace = self.workspaces.workspace
+        try:
+            revision = int(self.reports.get(report_id).get("revision", 0))
+        except Exception:  # noqa: BLE001 - a missing report cannot be replayed safely
+            revision = None
+        return (
+            self.workspaces.map_revision,
+            revision,
+            workspace.state_token() if workspace is not None else None,
         )
 
     # -- conversation history --------------------------------------------

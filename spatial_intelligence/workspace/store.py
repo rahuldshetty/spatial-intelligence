@@ -158,3 +158,32 @@ class Workspace:
     def relative(self, path: Path) -> str:
         """Return ``path`` as a workspace-relative POSIX string."""
         return path.relative_to(self.root).as_posix()
+
+    def state_token(self) -> tuple:
+        """Return a cheap fingerprint of persisted workspace artifacts.
+
+        Used to decide whether a transient run failure can be replayed: the
+        manifest version plus the modified-time/size of files under data,
+        results, maps, and reports. Report chat transcripts are excluded because
+        the runner writes them while a run is in progress.
+        """
+        with self._manifest_lock:
+            manifest = self._read_manifest()
+            version = int(manifest.get("version", 0))
+        entries: list[tuple[str, int, int]] = []
+        for directory in (self.data, self.results, self.maps, self.reports):
+            if not directory.exists():
+                continue
+            for path in directory.rglob("*"):
+                if not path.is_file():
+                    continue
+                rel = path.relative_to(self.root)
+                if "chat" in rel.parts:
+                    continue
+                try:
+                    stat = path.stat()
+                except OSError:
+                    continue
+                entries.append((rel.as_posix(), stat.st_mtime_ns, stat.st_size))
+        entries.sort()
+        return (version, tuple(entries))
